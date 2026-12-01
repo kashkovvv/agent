@@ -24,4 +24,4 @@ line-length = 100
 agent = ["prompts/*.md"]
 configs = ["*.yaml"]
 evals = ["cases/clarification/*.yaml", "prompts/*.md"]
-"skills.clarification" = ["instruction.md"]
+"skills.clarification" = ["instruction.md", "prompts/*.md"]

@@ -34,11 +34,12 @@ source ./.env
 set +a
 agent --config bare --model provider/model --trace
 agent --config prompt_only --model provider/model --trace
+agent --config clarification --model provider/model --trace
 ```
 
 Можно также запустить `python -m agent`. Для выхода введите `/exit` или нажмите Ctrl+D. Флаг `--trace` показывает события, время и токены текущего хода. Кэш по умолчанию хранится в `evals/cache/`. Его можно отключить флагом `--no-cache`.
 
-Вариант `clarification` подключает `skills.clarification.skill.ClarificationSkill`, который предстоит добавить. Свой YAML можно передать как `--config путь/к/файлу.yaml`. Настройка инструментов описана в [документации агента](docs/orchestration.md#инструменты).
+Для варианта `clarification` нужна модель с поддержкой структурированных ответов по JSON Schema. Свой YAML можно передать как `--config путь/к/файлу.yaml`. Настройка инструментов описана в [документации агента](docs/orchestration.md#инструменты).
 
 Документация в [docs/](docs/README.md), начинать с [docs/architecture.md](docs/architecture.md).
 

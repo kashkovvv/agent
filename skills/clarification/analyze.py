@@ -1,0 +1,93 @@
+"""Structured analysis of the current request and dialogue."""
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+from agent.types import Turn
+from skills.clarification.priority import MissingDetail
+
+PROMPT = Path(__file__).with_name("prompts") / "analyze.md"
+
+
+@dataclass(frozen=True)
+class Detail(MissingDetail):
+    assumption: str = ""
+    delegated: bool = False
+
+
+@dataclass
+class Analysis:
+    summary: str
+    details: list[Detail]
+    stop_questions: bool
+
+
+def _object(fields: dict) -> dict:
+    return {
+        "type": "object",
+        "properties": fields,
+        "required": list(fields),
+        "additionalProperties": False,
+    }
+
+
+_FIELDS = {
+    **{key: {"type": "string"} for key in ("description", "question", "assumption")},
+    **{
+        key: {"type": "integer", "minimum": 0, "maximum": 3}
+        for key in ("impact", "rework", "answer_cost")
+    },
+    **{key: {"type": "boolean"} for key in ("security", "delegated")},
+}
+SCHEMA = _object(
+    {
+        "summary": {"type": "string"},
+        "details": {"type": "array", "items": _object(_FIELDS)},
+        "stop_questions": {"type": "boolean"},
+    }
+)
+
+
+def _parse(raw: str) -> Analysis:
+    data = json.loads(raw)
+    if not isinstance(data, dict) or set(data) != set(SCHEMA["required"]):
+        raise ValueError("Invalid analysis fields")
+    if not isinstance(data["summary"], str) or not data["summary"].strip():
+        raise ValueError("Expected a non-empty task summary")
+    if type(data["stop_questions"]) is not bool or not isinstance(data["details"], list):
+        raise ValueError("Invalid question policy or details list")
+    details = []
+    for item in data["details"]:
+        if not isinstance(item, dict) or set(item) != set(_FIELDS):
+            raise ValueError("Invalid detail fields")
+        for key in ("description", "question", "assumption"):
+            if not isinstance(item[key], str) or not item[key].strip():
+                raise ValueError(f"Expected non-empty {key}")
+        if any(type(item[key]) is not bool for key in ("security", "delegated")):
+            raise ValueError("Expected boolean detail flags")
+        details.append(Detail(**item))
+    return Analysis(data["summary"], details, data["stop_questions"])
+
+
+def analyze(turn: Turn, request: str) -> Analysis:
+    messages = [
+        {"role": "system", "content": PROMPT.read_text(encoding="utf-8")},
+        {
+            "role": "user",
+            "content": json.dumps(
+                {"request": request, "history": turn.history}, ensure_ascii=False
+            ),
+        },
+    ]
+    response = turn.llm.complete(messages, json_schema=SCHEMA)
+    try:
+        return _parse(response.text)
+    except ValueError as exc:
+        messages.append({"role": "user", "content": f"Исправь ответ по схеме: {exc}"})
+
+    response = turn.llm.complete(messages, json_schema=SCHEMA)
+    try:
+        return _parse(response.text)
+    except ValueError as exc:
+        raise ValueError(f"Invalid clarification analysis after two attempts: {exc}") from exc

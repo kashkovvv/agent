@@ -50,7 +50,7 @@ CLI передаёт `CachedLLM(OpenAICompatLLM(...))` агенту, котор�
 | --- | --- | --- |
 | `bare` | базовый промпт из `agent/prompts/base.md` | нет |
 | `prompt_only` | базовый промпт и текстовые правила скила из `skills/clarification/instruction.md` | нет |
-| `clarification` | базовый промпт | загружает `skills.clarification.skill.ClarificationSkill`, когда этот класс появится |
+| `clarification` | базовый промпт | загружает `skills.clarification.skill.ClarificationSkill` |
 
 ## Инструменты
 

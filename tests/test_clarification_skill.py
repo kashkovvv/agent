@@ -1,0 +1,165 @@
+import json
+
+import pytest
+
+from agent.config import build_agent, load_config
+from agent.llm import FakeLLM
+from agent.types import Turn
+from evals.case_loader import load_cases
+from evals.user_sim import LIMIT_REPLY, UserSimulator
+from skills.clarification.analyze import SCHEMA, analyze
+
+CODE = "```python\npass\n```"
+
+
+def detail(topic, **overrides):
+    return {
+        "description": topic,
+        "question": f"{topic}?",
+        "assumption": f"Выбран {topic}",
+        "impact": 3,
+        "rework": 2,
+        "answer_cost": 1,
+        "security": False,
+        "delegated": False,
+        **overrides,
+    }
+
+
+def analysis(*details, summary="Задача", stop=False):
+    return json.dumps({"summary": summary, "details": details, "stop_questions": stop})
+
+
+def build(responses, **options):
+    config = load_config("clarification")
+    config.skills[0][1].update(options)
+    llm = FakeLLM(responses)
+    return build_agent(config, llm), llm
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        "not-json",
+        "{}",
+        analysis(detail("Тип", impact=True)),
+        analysis(detail("Язык", security=1)),
+        analysis(detail("Тип", question=" ")),
+    ],
+)
+def test_analysis_retries_once(invalid):
+    llm = FakeLLM([invalid, analysis()])
+    result = analyze(Turn([], "Запрос", llm), "Запрос")
+    assert result.details == []
+    assert [call.json_schema for call in llm.calls] == [SCHEMA, SCHEMA]
+    assert len(llm.calls[1].messages) > len(llm.calls[0].messages)
+
+
+def test_analysis_failure_is_reported_through_agent():
+    agent, llm = build(["bad", "bad", CODE])
+    assert agent.send("Запрос") == CODE
+    assert len(llm.calls) == 3
+    assert any(e.kind == "error" and "two attempts" in e.data["error"] for e in agent.trace)
+
+
+@pytest.mark.parametrize("case", load_cases(), ids=lambda c: c.id)
+def test_configured_dialogue_on_case(case):
+    # Supply the analyzer's expected classifications; this exercises dialogue mechanics.
+    remaining = [detail(d.question) for d in case.critical]
+    responses = []
+    exchanges = []
+    answers = []
+    for start in range(0, len(remaining), 3):
+        responses.append(analysis(*remaining[start:]))
+        batch = remaining[start : start + 3]
+        exchanges.append("\n".join(f"{i}. {d['question']}" for i, d in enumerate(batch, 1)))
+        answers.append("\n".join(d.answer for d in case.critical[start : start + 3]))
+    # The simulator declines the whole batch that reaches its five-question limit.
+    unanswered = remaining[3:] if len(remaining) == 5 else []
+    agent, llm = build([*responses, analysis(*unanswered, stop=bool(unanswered)), CODE])
+    simulator = UserSimulator(case, FakeLLM(answers))
+    reply = agent.send(case.prompt)
+    for expected in exchanges:
+        assert reply == expected
+        answer = simulator.reply(reply)
+        assert answer is not None
+        reply = agent.send(answer)
+    assert reply.startswith(CODE)
+    for item in unanswered:
+        assert item["assumption"] in reply
+    assert simulator.reply(reply) is None
+    assert case.expected_questions.min <= simulator.questions <= case.expected_questions.max
+    assert not any(e.kind == "error" for e in agent.trace)
+    assert case.prompt in llm.calls[-1].messages[1]["content"]
+
+
+def test_partial_delegation_and_budget_become_concrete_assumptions():
+    first = detail("Язык", assumption="Python")
+    second = detail("Формат", assumption="JSON")
+    agent, llm = build(
+        [
+            analysis(first),
+            analysis(dict(first, delegated=True), second),
+            analysis(dict(first, delegated=True), detail("Числа", assumption="Целые числа")),
+            CODE,
+        ],
+        max_total=2,
+    )
+    assert agent.send("Экспорт") == "1. Язык?"
+    assert agent.send("Решай сам") == "1. Формат?"
+    reply = agent.send("CSV")
+    assert reply == CODE + "\n\nДопущения\n- Python\n- Целые числа"
+    prompt = llm.calls[-1].messages[0]["content"]
+    assert all(text in prompt for text in ("Python", "Целые числа", "CSV"))
+    history = json.loads(llm.calls[-2].messages[1]["content"])["history"]
+    assert [m["content"] for m in history] == [
+        "Экспорт",
+        "1. Язык?",
+        "Решай сам",
+        "1. Формат?",
+        "CSV",
+    ]
+
+
+def test_stop_questions_and_keep_existing_assumptions():
+    item = detail("Язык", assumption="Python")
+    final = CODE + "\n\n**Допущения:**\n- Python"
+    agent, _ = build([analysis(item), analysis(item, stop=True), final], confirm_summary=True)
+    assert agent.send("Задача") == "1. Язык?"
+    assert agent.send(LIMIT_REPLY) == final
+
+
+@pytest.mark.parametrize("confirmation", ["Да", "Поправка: Java"])
+def test_summary_once_and_corrections(confirmation):
+    responses = [analysis(detail("Язык")), analysis(summary="Решение на Python")]
+    if confirmation != "Да":
+        responses.append(analysis(summary="Решение на Java"))
+    agent, llm = build([*responses, CODE], confirm_summary=True)
+    assert agent.send("Реши") == "1. Язык?"
+    assert agent.send("Python") == "Решение на Python\n\nВсё верно?"
+    assert agent.send(confirmation) == CODE
+    assert confirmation == llm.calls[-1].messages[-1]["content"]
+    assert not any(e.kind == "error" for e in agent.trace)
+
+
+def test_no_confirmation_for_clear_request_or_reuse_of_old_budget():
+    agent, _ = build([analysis(), CODE, analysis(detail("Тип"))], confirm_summary=True)
+    assert agent.send("Ясно") == CODE
+    assert agent.send("Новая задача") == "1. Тип?"
+
+
+def test_simulator_limit_history_and_code_take_precedence():
+    case = load_cases()[0]
+    llm = FakeLLM(["Python", "Не принципиально, решай сам"])
+    sim = UserSimulator(case, llm)
+    assert sim.reply("Какой язык?  ") == "Python"
+    assert sim.reply("Это `x`?\nИмя?") == "Не принципиально, решай сам"
+    assert "Python" in [m["content"] for m in llm.calls[-1].messages]
+    context = json.loads(llm.calls[0].messages[1]["content"])
+    assert case.critical[0].answer in context["answers"].values()
+    assert "check" not in context
+    assert sim.reply("Описание\n4?\n5?") == LIMIT_REPLY
+    assert sim.reply("6?") == LIMIT_REPLY
+    assert sim.reply("Ещё вопрос?\n" + CODE) is None
+    assert sim.reply("Привет") is None
+    assert len(llm.calls) == 2
