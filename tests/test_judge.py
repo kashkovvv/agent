@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from agent.types import LLMResponse, Message, Usage
+from agent.types import LLMResponse, Usage
 from evals.case_loader import load_cases
 from evals.case_types import QuestionResult
 from evals.judge import evaluate_dialogue
@@ -17,7 +17,7 @@ CASES = {case.id: case for case in load_cases()}
 class FakeLLM:
     def __init__(self, reply: dict | str):
         self.reply = json.dumps(reply, ensure_ascii=False) if isinstance(reply, dict) else reply
-        self.calls: list[tuple[list[Message], dict | None, float]] = []
+        self.calls = []
 
     def complete(self, messages, json_schema=None, temperature=0.0):
         self.calls.append((messages, json_schema, temperature))
@@ -53,7 +53,6 @@ def test_same_judge_interface_for_all_languages(case_id: str) -> None:
     payload = json.loads(messages[1]["content"])
     assert payload["case"]["check"]["description"] == case.check.description
     assert payload["dialogue"] == dialogue
-    assert schema is not None
     assert schema["properties"]["code_score"]["enum"] == [0, 0.5, 1]
     assert temperature == 0
 

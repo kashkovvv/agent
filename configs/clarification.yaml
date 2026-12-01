@@ -1,9 +1,0 @@
-name: clarification
-system_prompt: ../agent/prompts/base.md
-skills:
-  - name: clarification
-    options:
-      threshold: 8
-      max_questions: 3
-      max_total: 5
-      confirm_summary: false

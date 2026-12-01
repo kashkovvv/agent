@@ -7,8 +7,6 @@
 # Служебные файлы Python
 __pycache__/
 *.egg-info/
-build/
-dist/
 
 # Кэши инструментов
 .pytest_cache/

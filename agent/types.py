@@ -1,9 +1,9 @@
-"""Shared contracts for model clients, skills, and the dialogue."""
+"""Shared types for calling language models."""
 
 from dataclasses import dataclass, field
 from typing import Protocol
 
-Message = dict  # Chat Completions message, including optional tool call fields.
+Message = dict  # {"role": "system" | "user" | "assistant", "content": str}
 
 
 @dataclass
@@ -15,9 +15,8 @@ class Usage:
 @dataclass
 class LLMResponse:
     text: str
-    usage: Usage = field(default_factory=Usage)
+    usage: Usage
     tool_calls: list[dict] = field(default_factory=list)
-    reasoning_details: list[dict] = field(default_factory=list)
 
 
 class LLMClient(Protocol):
@@ -27,65 +26,3 @@ class LLMClient(Protocol):
         json_schema: dict | None = None,
         temperature: float = 0.0,
     ) -> LLMResponse: ...
-
-
-class ToolLLMClient(LLMClient, Protocol):
-    def complete(
-        self,
-        messages: list[Message],
-        json_schema: dict | None = None,
-        temperature: float = 0.0,
-        *,
-        tools: list[dict] | None = None,
-        tool_choice: str | None = None,
-    ) -> LLMResponse: ...
-
-
-@dataclass
-class Event:
-    kind: str
-    name: str
-    data: dict = field(default_factory=dict)
-    ms: int = 0
-    usage: Usage | None = None
-
-
-@dataclass
-class Turn:
-    history: list[Message]
-    user_text: str
-    llm: LLMClient
-    notes: list[str] = field(default_factory=list)
-    state: dict = field(default_factory=dict)
-    trace: list[Event] = field(default_factory=list)
-
-
-@dataclass
-class Reply:
-    text: str
-    data: dict = field(default_factory=dict)
-
-
-@dataclass
-class Continue:
-    pass
-
-
-class Skill:
-    name = "base"
-
-    def __init__(self, **options) -> None:
-        self.options = options
-
-    def before(self, turn: Turn) -> Reply | Continue:
-        return Continue()
-
-    def after(self, turn: Turn, reply: str) -> str:
-        return reply
-
-
-class AgentProtocol(Protocol):
-    history: list[Message]
-    trace: list[Event]
-
-    def send(self, text: str) -> str: ...

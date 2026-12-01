@@ -58,11 +58,9 @@ def test_metrics(result: RunResult) -> None:
         "false_ask_rate": None,
         "code_score": 0.5,
     }
-    covered = metrics["qr"]
-    stated = metrics["stated_assumption_rate"]
-    silent = metrics["silent_assumption_rate"]
-    assert covered is not None and stated is not None and silent is not None
-    assert covered + stated + silent == pytest.approx(1)
+    assert (
+        metrics["qr"] + metrics["stated_assumption_rate"] + metrics["silent_assumption_rate"]
+    ) == pytest.approx(1)
 
 
 def test_multiple_runs(result: RunResult) -> None:
