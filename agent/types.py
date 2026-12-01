@@ -1,9 +1,9 @@
-"""Shared types for calling language models."""
+"""Общие типы для вызова языковых моделей."""
 
 from dataclasses import dataclass, field
 from typing import Protocol
 
-Message = dict  # {"role": "system" | "user" | "assistant", "content": str}
+Message = dict
 
 
 @dataclass
