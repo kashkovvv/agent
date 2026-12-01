@@ -1,7 +1,7 @@
 import pytest
 
-from agent.llm import FakeLLM
-from agent.types import LLMClient, LLMResponse, Message, Usage
+from agent.llm import FakeLLM, TracedLLM
+from agent.types import Event, LLMClient, LLMResponse, Message, Usage
 
 
 def test_fake_llm_returns_responses_in_order() -> None:
@@ -53,3 +53,38 @@ def test_fake_llm_can_compute_responses_from_messages() -> None:
     assert first.text == "ПРИВЕТ"
     assert second.text == "ПОКА"
     assert len(client.calls) == 2
+
+
+def test_traced_llm_records_duration_and_usage(monkeypatch: pytest.MonkeyPatch) -> None:
+    timestamps = iter([1.0, 1.012])
+    monkeypatch.setattr("agent.llm.perf_counter", lambda: next(timestamps))
+
+    response = LLMResponse(text="Готово", usage=Usage(input_tokens=12, output_tokens=4))
+    fake = FakeLLM([response])
+    trace: list[Event] = []
+    client = TracedLLM(fake, trace, model="test-model")
+    messages: list[Message] = [{"role": "user", "content": "Привет"}]
+
+    assert client.complete(messages) is response
+    assert fake.calls[0].messages == messages
+    assert trace == [Event(kind="llm", name="test-model", ms=12, usage=response.usage)]
+
+
+def test_traced_llm_records_failed_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    timestamps = iter([1.0, 1.007])
+    monkeypatch.setattr("agent.llm.perf_counter", lambda: next(timestamps))
+
+    trace: list[Event] = []
+    client = TracedLLM(FakeLLM([]), trace, model="test-model")
+
+    with pytest.raises(RuntimeError, match="ответы закончились"):
+        client.complete([{"role": "user", "content": "Привет"}])
+
+    assert trace == [
+        Event(
+            kind="llm",
+            name="test-model",
+            data={"error": "FakeLLM: подготовленные ответы закончились"},
+            ms=7,
+        )
+    ]

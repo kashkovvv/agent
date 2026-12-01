@@ -26,3 +26,12 @@ class LLMClient(Protocol):
         json_schema: dict | None = None,
         temperature: float = 0.0,
     ) -> LLMResponse: ...
+
+
+@dataclass
+class Event:
+    kind: str
+    name: str
+    data: dict = field(default_factory=dict)
+    ms: int = 0
+    usage: Usage | None = None
