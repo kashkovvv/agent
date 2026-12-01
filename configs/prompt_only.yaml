@@ -1,0 +1,5 @@
+name: prompt_only
+system_prompt: ../agent/prompts/base.md
+prompt_additions:
+  - ../skills/clarification/instruction.md
+skills: []
