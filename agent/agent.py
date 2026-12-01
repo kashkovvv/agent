@@ -1,3 +1,5 @@
+"""Ведение одного диалога, его истории и трассы вызовов модели."""
+
 from agent.llm import TracedLLM
 from agent.types import Event, LLMClient, Message
 

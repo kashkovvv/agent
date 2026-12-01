@@ -1,3 +1,5 @@
+"""Тестовый клиент языковой модели и обёртка для трассировки вызовов."""
+
 from collections import deque
 from collections.abc import Callable
 from copy import deepcopy

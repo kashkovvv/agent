@@ -1,3 +1,5 @@
+"""Score missing details and select clarification questions within the limits."""
+
 from collections.abc import Iterable
 from dataclasses import dataclass
 
