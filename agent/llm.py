@@ -52,10 +52,10 @@ class FakeLLM:
 
 
 class TracedLLM:
-    def __init__(self, client: LLMClient, trace: list[Event], model: str) -> None:
-        self._client = client
+    def __init__(self, llm_client: LLMClient, trace: list[Event], model_name: str) -> None:
+        self._llm_client = llm_client
         self._trace = trace
-        self._model = model
+        self._model_name = model_name
 
     def complete(
         self,
@@ -64,10 +64,10 @@ class TracedLLM:
         temperature: float = 0.0,
     ) -> LLMResponse:
         started = perf_counter()
-        event = Event(kind="llm", name=self._model)
+        event = Event(kind="llm", name=self._model_name)
 
         try:
-            response = self._client.complete(
+            response = self._llm_client.complete(
                 messages,
                 json_schema=json_schema,
                 temperature=temperature,
