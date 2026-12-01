@@ -47,7 +47,7 @@
 | --- | --- | --- |
 | `bare` | базовый промпт из `prompts/base.md` | нет |
 | `prompt_only` | базовый промпт и текстовые правила скила из `skills/clarification/instruction.md` | нет |
-| `clarification` | базовый промпт | скил уточнений |
+| `clarification` | базовый промпт | загружает `skills.clarification.skill.ClarificationSkill` |
 
 ## Программа для ручного диалога
 
