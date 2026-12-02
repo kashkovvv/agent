@@ -30,6 +30,7 @@ class Agent:
         self.history.append({"role": "user", "content": text})
 
         notes: list[str] = []
+        skill_turns: list[tuple[Skill, Turn]] = []
         for skill, skill_state in zip(self._skills, self._skills_states, strict=True):
             turn = Turn(
                 history=self.history,
@@ -39,6 +40,7 @@ class Agent:
                 state=skill_state,
                 trace=self.trace,
             )
+            skill_turns.append((skill, turn))
             decision = skill.before(turn)
 
             if isinstance(decision, Reply):
@@ -50,7 +52,10 @@ class Agent:
             {"role": "system", "content": turn_system_prompt},
             *self.history,
         ]
-        response = self._llm_client.complete(messages)
+        reply = self._llm_client.complete(messages).text
 
-        self.history.append({"role": "assistant", "content": response.text})
-        return response.text
+        for skill, turn in skill_turns:
+            reply = skill.after(turn, reply)
+
+        self.history.append({"role": "assistant", "content": reply})
+        return reply

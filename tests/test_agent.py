@@ -88,3 +88,30 @@ def test_skill_state_persists_and_notes_are_rebuilt_each_turn() -> None:
     assert fake_llm_client.calls[1].messages[0]["content"] == (
         "Помогай писать код.\n\nПиши на Python.\n\nВерни только код."
     )
+
+
+def test_agent_applies_after_hooks_in_order() -> None:
+    class HeadingSkill(Skill):
+        def before(self, turn: Turn) -> Continue:
+            turn.state["heading"] = "Решение"
+            return Continue()
+
+        def after(self, turn: Turn, reply: str) -> str:
+            return f"{turn.state['heading']}\n{reply}"
+
+    class AssumptionsSkill(Skill):
+        def after(self, turn: Turn, reply: str) -> str:
+            assert reply == "Решение\nГотовый код"
+            return f"{reply}\n\nДопущения\nВ каждой записи есть поле score."
+
+    fake_llm_client = FakeLLM([LLMResponse(text="Готовый код", usage=Usage())])
+    agent = Agent(
+        llm_client=fake_llm_client,
+        system_prompt="Помогай писать код.",
+        skills=[HeadingSkill(), AssumptionsSkill()],
+    )
+
+    expected = "Решение\nГотовый код\n\nДопущения\nВ каждой записи есть поле score."
+
+    assert agent.send("Напиши сортировку.") == expected
+    assert agent.history[-1] == {"role": "assistant", "content": expected}
