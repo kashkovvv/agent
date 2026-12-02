@@ -1,4 +1,4 @@
-"""Общие типы для вызова языковых моделей."""
+"""Общие типы для клиентов языковых моделей и скилов агента."""
 
 from dataclasses import dataclass, field
 from typing import Protocol
@@ -35,3 +35,37 @@ class Event:
     data: dict = field(default_factory=dict)
     ms: int = 0
     usage: Usage | None = None
+
+
+@dataclass
+class Turn:
+    history: list[Message]
+    user_text: str
+    llm_client: LLMClient
+    notes: list[str]
+    state: dict
+    trace: list[Event]
+
+
+@dataclass
+class Reply:
+    text: str
+    data: dict = field(default_factory=dict)
+
+
+@dataclass
+class Continue:
+    pass
+
+
+class Skill:
+    name = "base"
+
+    def __init__(self, **options) -> None:
+        self.options = options
+
+    def before(self, turn: Turn) -> Reply | Continue:
+        return Continue()
+
+    def after(self, turn: Turn, reply: str) -> str:
+        return reply
