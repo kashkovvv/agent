@@ -1,6 +1,6 @@
 from agent.agent import Agent
 from agent.llm import FakeLLM
-from agent.types import LLMResponse, Message, Reply, Skill, Turn, Usage
+from agent.types import Continue, LLMResponse, Message, Reply, Skill, Turn, Usage
 
 
 def test_agent_keeps_history_across_turns() -> None:
@@ -48,3 +48,43 @@ def test_skill_can_reply_before_the_main_model_call() -> None:
         {"role": "assistant", "content": "На каком языке писать?"},
     ]
     assert fake_llm_client.calls == []
+
+
+def test_skill_state_persists_and_notes_are_rebuilt_each_turn() -> None:
+    class RememberLanguageSkill(Skill):
+        def before(self, turn: Turn) -> Continue:
+            if "language" not in turn.state:
+                turn.state["language"] = turn.user_text
+                turn.notes.append("Язык подтверждён.")
+
+            turn.notes.append(f"Пиши на {turn.state['language']}.")
+            return Continue()
+
+    class CodeOnlySkill(Skill):
+        def before(self, turn: Turn) -> Continue:
+            assert turn.state == {}
+            assert turn.notes[-1] == "Пиши на Python."
+            turn.notes.append("Верни только код.")
+            return Continue()
+
+    fake_llm_client = FakeLLM(
+        [
+            LLMResponse(text="Первый ответ", usage=Usage()),
+            LLMResponse(text="Второй ответ", usage=Usage()),
+        ]
+    )
+    agent = Agent(
+        llm_client=fake_llm_client,
+        system_prompt="Помогай писать код.",
+        skills=[RememberLanguageSkill(), CodeOnlySkill()],
+    )
+
+    agent.send("Python")
+    agent.send("Теперь добавь сортировку.")
+
+    assert fake_llm_client.calls[0].messages[0]["content"] == (
+        "Помогай писать код.\n\nЯзык подтверждён.\n\nПиши на Python.\n\nВерни только код."
+    )
+    assert fake_llm_client.calls[1].messages[0]["content"] == (
+        "Помогай писать код.\n\nПиши на Python.\n\nВерни только код."
+    )

@@ -17,6 +17,7 @@ class Agent:
         self.trace: list[Event] = []
         self._system_prompt = system_prompt
         self._skills = tuple(skills)
+        self._skills_states: list[dict] = [{} for _ in self._skills]
 
         model_name = getattr(llm_client, "model", type(llm_client).__name__)
         self._llm_client = TracedLLM(
@@ -28,13 +29,14 @@ class Agent:
     def send(self, text: str) -> str:
         self.history.append({"role": "user", "content": text})
 
-        for skill in self._skills:
+        notes: list[str] = []
+        for skill, skill_state in zip(self._skills, self._skills_states, strict=True):
             turn = Turn(
                 history=self.history,
                 user_text=text,
                 llm_client=self._llm_client,
-                notes=[],
-                state={},
+                notes=notes,
+                state=skill_state,
                 trace=self.trace,
             )
             decision = skill.before(turn)
@@ -43,8 +45,9 @@ class Agent:
                 self.history.append({"role": "assistant", "content": decision.text})
                 return decision.text
 
+        turn_system_prompt = "\n\n".join([self._system_prompt, *notes])
         messages: list[Message] = [
-            {"role": "system", "content": self._system_prompt},
+            {"role": "system", "content": turn_system_prompt},
             *self.history,
         ]
         response = self._llm_client.complete(messages)
