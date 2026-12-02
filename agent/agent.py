@@ -1,9 +1,10 @@
 """Ведение одного диалога, его истории и трассы вызовов модели."""
 
 from collections.abc import Sequence
+from time import perf_counter
 
 from agent.llm import TracedLLM
-from agent.types import Event, LLMClient, Message, Reply, Skill, Turn
+from agent.types import Continue, Event, LLMClient, Message, Reply, Skill, Turn
 
 
 class Agent:
@@ -41,7 +42,7 @@ class Agent:
                 trace=self.trace,
             )
             skill_turns.append((skill, turn))
-            decision = skill.before(turn)
+            decision = self._run_before(skill, turn)
 
             if isinstance(decision, Reply):
                 self.history.append({"role": "assistant", "content": decision.text})
@@ -55,7 +56,42 @@ class Agent:
         reply = self._llm_client.complete(messages).text
 
         for skill, turn in skill_turns:
-            reply = skill.after(turn, reply)
+            reply = self._run_after(skill, turn, reply)
 
         self.history.append({"role": "assistant", "content": reply})
         return reply
+
+    def _run_before(self, skill: Skill, turn: Turn) -> Reply | Continue:
+        notes_before = turn.notes.copy()
+        event = Event(kind="skill", name=skill.name, data={"hook": "before"})
+        started = perf_counter()
+        try:
+            decision = skill.before(turn)
+            if isinstance(decision, Reply):
+                event.data = {**decision.data, "hook": "before", "decision": "reply"}
+            else:
+                event.data["decision"] = "continue"
+            return decision
+        except Exception as exc:  # noqa: BLE001 - Continue after a skill failure.
+            turn.notes[:] = notes_before
+            event.status = "error"
+            event.data["error"] = str(exc)
+            return Continue()
+        finally:
+            event.ms = round((perf_counter() - started) * 1000)
+            self.trace.append(event)
+
+    def _run_after(self, skill: Skill, turn: Turn, reply: str) -> str:
+        event = Event(kind="skill", name=skill.name, data={"hook": "after"})
+        started = perf_counter()
+        try:
+            updated_reply = skill.after(turn, reply)
+            event.data["changed"] = updated_reply != reply
+            return updated_reply
+        except Exception as exc:  # noqa: BLE001 - Keep the last successful reply.
+            event.status = "error"
+            event.data["error"] = str(exc)
+            return reply
+        finally:
+            event.ms = round((perf_counter() - started) * 1000)
+            self.trace.append(event)

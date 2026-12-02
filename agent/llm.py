@@ -66,7 +66,7 @@ class TracedLLM:
         temperature: float = 0.0,
     ) -> LLMResponse:
         started = perf_counter()
-        event = Event(kind="llm", name=self._model_name)
+        event = Event(kind="llm_client", name=self._model_name)
 
         try:
             response = self._llm_client.complete(
@@ -77,6 +77,7 @@ class TracedLLM:
             event.usage = response.usage
             return response
         except Exception as exc:
+            event.status = "error"
             event.data["error"] = str(exc)
             raise
         finally:

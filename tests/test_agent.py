@@ -31,9 +31,11 @@ def test_agent_keeps_history_across_turns() -> None:
 
 def test_skill_can_reply_before_the_main_model_call() -> None:
     class AskLanguageSkill(Skill):
+        name = "ask_language"
+
         def before(self, turn: Turn) -> Reply:
             assert turn.user_text == "Напиши функцию для сортировки записей"
-            return Reply(text="На каком языке писать?")
+            return Reply(text="На каком языке писать?", data={"reason": "language"})
 
     fake_llm_client = FakeLLM([])
     agent = Agent(
@@ -48,6 +50,14 @@ def test_skill_can_reply_before_the_main_model_call() -> None:
         {"role": "assistant", "content": "На каком языке писать?"},
     ]
     assert fake_llm_client.calls == []
+    assert [(event.kind, event.name, event.status) for event in agent.trace] == [
+        ("skill", "base", "ok"),
+        ("skill", "ask_language", "ok"),
+    ]
+    assert [event.data for event in agent.trace] == [
+        {"hook": "before", "decision": "continue"},
+        {"hook": "before", "decision": "reply", "reason": "language"},
+    ]
 
 
 def test_skill_state_persists_and_notes_are_rebuilt_each_turn() -> None:
@@ -115,3 +125,50 @@ def test_agent_applies_after_hooks_in_order() -> None:
 
     assert agent.send("Напиши сортировку.") == expected
     assert agent.history[-1] == {"role": "assistant", "content": expected}
+    after_events = [event for event in agent.trace if event.data.get("hook") == "after"]
+    assert [(event.kind, event.status, event.data["changed"]) for event in after_events] == [
+        ("skill", "ok", True),
+        ("skill", "ok", True),
+    ]
+
+
+def test_agent_continues_after_skill_errors() -> None:
+    class BrokenSkill(Skill):
+        name = "broken"
+
+        def before(self, turn: Turn) -> Continue:
+            turn.notes.append("Незавершённая заметка.")
+            raise RuntimeError("before упал")
+
+        def after(self, turn: Turn, reply: str) -> str:
+            raise RuntimeError("after упал")
+
+    class WorkingSkill(Skill):
+        def before(self, turn: Turn) -> Continue:
+            turn.notes.append("Верни готовый код.")
+            return Continue()
+
+        def after(self, turn: Turn, reply: str) -> str:
+            return f"Решение\n{reply}"
+
+    fake_llm_client = FakeLLM([LLMResponse(text="Готовый код", usage=Usage())])
+    agent = Agent(
+        llm_client=fake_llm_client,
+        system_prompt="Помогай писать код.",
+        skills=[BrokenSkill(), WorkingSkill()],
+    )
+
+    assert agent.send("Напиши сортировку.") == "Решение\nГотовый код"
+    assert fake_llm_client.calls[0].messages[0]["content"] == (
+        "Помогай писать код.\n\nВерни готовый код."
+    )
+
+    errors = [event for event in agent.trace if event.status == "error"]
+    assert [(event.kind, event.name) for event in errors] == [
+        ("skill", "broken"),
+        ("skill", "broken"),
+    ]
+    assert [event.data for event in errors] == [
+        {"hook": "before", "error": "before упал"},
+        {"hook": "after", "error": "after упал"},
+    ]

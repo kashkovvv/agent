@@ -1,7 +1,7 @@
 """Общие типы для клиентов языковых моделей и скилов агента."""
 
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import Literal, Protocol
 
 Message = dict
 
@@ -35,6 +35,7 @@ class Event:
     data: dict = field(default_factory=dict)
     ms: int = 0
     usage: Usage | None = None
+    status: Literal["ok", "error"] = "ok"
 
 
 @dataclass

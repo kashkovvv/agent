@@ -71,7 +71,9 @@ def test_traced_llm_records_duration_and_usage(monkeypatch: pytest.MonkeyPatch) 
 
     assert traced_llm_client.complete(messages) is response
     assert fake_llm_client.calls[0].messages == messages
-    assert trace == [Event(kind="llm", name="test-model", ms=12, usage=response.usage)]
+    assert trace == [
+        Event(kind="llm_client", name="test-model", ms=12, usage=response.usage, status="ok")
+    ]
 
 
 def test_traced_llm_records_failed_call(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -86,9 +88,10 @@ def test_traced_llm_records_failed_call(monkeypatch: pytest.MonkeyPatch) -> None
 
     assert trace == [
         Event(
-            kind="llm",
+            kind="llm_client",
             name="test-model",
             data={"error": "FakeLLM: подготовленные ответы закончились"},
             ms=7,
+            status="error",
         )
     ]
