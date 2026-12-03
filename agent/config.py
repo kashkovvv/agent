@@ -27,7 +27,16 @@ def load_config(path: str | Path) -> AgentConfig:
     if not isinstance(prompt_file, str) or not prompt_file.strip():
         raise ValueError(f"Поле system_prompt в {config_path} должно быть непустой строкой")
 
-    prompt_path = config_path.parent / prompt_file
-    system_prompt = prompt_path.read_text(encoding="utf-8").strip()
+    prompt_additions = config_data.get("prompt_additions", [])
+    if not isinstance(prompt_additions, list) or not all(
+        isinstance(file_name, str) and file_name.strip() for file_name in prompt_additions
+    ):
+        raise ValueError(f"Поле prompt_additions в {config_path} должно быть списком путей")
+
+    prompt_files = [prompt_file, *prompt_additions]
+    system_prompt = "\n\n".join(
+        (config_path.parent / file_name).read_text(encoding="utf-8").strip()
+        for file_name in prompt_files
+    )
 
     return AgentConfig(name=name, system_prompt=system_prompt)
