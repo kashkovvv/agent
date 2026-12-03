@@ -2,10 +2,16 @@ from pathlib import Path
 
 import pytest
 
-from agent.agent import Agent
-from agent.config import load_config
+from agent.config import (
+    SKILL_REGISTRY,
+    AgentConfig,
+    ConfigError,
+    SkillConfig,
+    build_agent,
+    load_config,
+)
 from agent.llm import FakeLLM
-from agent.types import LLMResponse, Usage
+from agent.types import LLMResponse, Reply, Skill, Turn, Usage
 
 
 def test_bare_config_loads_prompt_relative_to_yaml(
@@ -22,7 +28,7 @@ def test_bare_config_loads_prompt_relative_to_yaml(
     assert config.system_prompt == expected_prompt
 
     fake_llm_client = FakeLLM([LLMResponse(text="Готово", usage=Usage())])
-    agent = Agent(llm_client=fake_llm_client, system_prompt=config.system_prompt)
+    agent = build_agent(config, llm_client=fake_llm_client)
 
     assert agent.send("Напиши сортировку.") == "Готово"
     assert fake_llm_client.calls[0].messages[0] == {
@@ -49,5 +55,69 @@ def test_config_rejects_string_instead_of_prompt_additions_list(tmp_path: Path) 
         encoding="utf-8",
     )
 
-    with pytest.raises(ValueError, match="prompt_additions"):
+    with pytest.raises(ConfigError, match="prompt_additions"):
+        load_config(config_path)
+
+
+def test_build_agent_uses_skill_options_from_yaml(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class AskSkill(Skill):
+        def before(self, turn: Turn) -> Reply:
+            return Reply(text=self.options["question"])
+
+    monkeypatch.setitem(SKILL_REGISTRY, "ask", AskSkill)
+
+    (tmp_path / "base.md").write_text("Помогай писать код.", encoding="utf-8")
+    config_path = tmp_path / "demo.yaml"
+    config_path.write_text(
+        "name: demo\n"
+        "system_prompt: base.md\n"
+        "skills:\n"
+        "  - name: ask\n"
+        "    options:\n"
+        "      question: На каком языке писать?\n",
+        encoding="utf-8",
+    )
+
+    fake_llm_client = FakeLLM([])
+    agent = build_agent(load_config(config_path), llm_client=fake_llm_client)
+
+    assert agent.send("Напиши сортировку.") == "На каком языке писать?"
+    assert fake_llm_client.calls == []
+
+
+def test_build_agent_rejects_unknown_skill() -> None:
+    config = AgentConfig(
+        name="demo",
+        system_prompt="Помогай писать код.",
+        skills=[SkillConfig(name="missing", options={})],
+    )
+
+    with pytest.raises(ConfigError, match="missing"):
+        build_agent(config, llm_client=FakeLLM([]))
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        ("name: [\n", "Некорректный YAML"),
+        ("- demo\n", "YAML-словарь"),
+        ("name: demo\nsystem_prompt: base.md\nskills: ask\n", "skills"),
+        ("name: demo\nsystem_prompt: base.md\nskills: [{name: ask, options: []}]\n", "ask"),
+    ],
+)
+def test_load_config_reports_invalid_content(tmp_path: Path, content: str, message: str) -> None:
+    config_path = tmp_path / "invalid.yaml"
+    config_path.write_text(content, encoding="utf-8")
+
+    with pytest.raises(ConfigError, match=message):
+        load_config(config_path)
+
+
+def test_load_config_reports_missing_prompt_as_file_error(tmp_path: Path) -> None:
+    config_path = tmp_path / "demo.yaml"
+    config_path.write_text("name: demo\nsystem_prompt: missing.md\n", encoding="utf-8")
+
+    with pytest.raises(FileNotFoundError, match="missing.md"):
         load_config(config_path)

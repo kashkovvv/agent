@@ -1,42 +1,110 @@
 """Загрузка конфигурации агента и системного промпта"""
 
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
+
+from agent.agent import Agent
+from agent.types import LLMClient, Skill
+
+SKILL_REGISTRY: dict[str, Callable[..., Skill]] = {}
+
+
+class ConfigError(ValueError):
+    """Некорректное содержимое конфигурации агента."""
+
+
+@dataclass
+class SkillConfig:
+    name: str
+    options: dict
 
 
 @dataclass
 class AgentConfig:
     name: str
     system_prompt: str
+    skills: list[SkillConfig] = field(default_factory=list)
 
 
 def load_config(path: str | Path) -> AgentConfig:
     config_path = Path(path)
-    config_data = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    config_text = config_path.read_text(encoding="utf-8")
+    try:
+        config_data = yaml.safe_load(config_text)
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"Некорректный YAML в {config_path}: {exc}") from exc
 
     if not isinstance(config_data, dict):
-        raise TypeError(f"В файле {config_path} ожидается YAML-словарь")
+        raise ConfigError(f"В файле {config_path} ожидается YAML-словарь")
 
     name = config_data.get("name")
     prompt_file = config_data.get("system_prompt")
 
     if not isinstance(name, str) or not name.strip():
-        raise ValueError(f"Поле name в {config_path} должно быть непустой строкой")
+        raise ConfigError(f"Поле name в {config_path} должно быть непустой строкой")
     if not isinstance(prompt_file, str) or not prompt_file.strip():
-        raise ValueError(f"Поле system_prompt в {config_path} должно быть непустой строкой")
+        raise ConfigError(f"Поле system_prompt в {config_path} должно быть непустой строкой")
 
     prompt_additions = config_data.get("prompt_additions", [])
     if not isinstance(prompt_additions, list) or not all(
         isinstance(file_name, str) and file_name.strip() for file_name in prompt_additions
     ):
-        raise ValueError(f"Поле prompt_additions в {config_path} должно быть списком путей")
+        raise ConfigError(f"Поле prompt_additions в {config_path} должно быть списком путей")
 
+    skills = _load_skills(config_data, config_path)
     prompt_files = [prompt_file, *prompt_additions]
     system_prompt = "\n\n".join(
         (config_path.parent / file_name).read_text(encoding="utf-8").strip()
         for file_name in prompt_files
     )
 
-    return AgentConfig(name=name, system_prompt=system_prompt)
+    return AgentConfig(
+        name=name,
+        system_prompt=system_prompt,
+        skills=skills,
+    )
+
+
+def _load_skills(config_data: dict, config_path: Path) -> list[SkillConfig]:
+    entries = config_data.get("skills", [])
+    if not isinstance(entries, list):
+        raise ConfigError(f"Поле skills в {config_path} должно быть списком")
+
+    skills: list[SkillConfig] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ConfigError(f"Каждый элемент skills в {config_path} должен быть словарём")
+
+        name = entry.get("name")
+        options = entry.get("options", {})
+
+        if not isinstance(name, str) or not name.strip():
+            raise ConfigError(f"Имя скила в {config_path} должно быть непустой строкой")
+        if not isinstance(options, dict) or not all(isinstance(key, str) for key in options):
+            raise ConfigError(
+                f"Настройки скила {name!r} в {config_path} должны быть словарём со строковыми ключами"
+            )
+
+        skills.append(SkillConfig(name=name, options=options))
+
+    return skills
+
+
+def build_agent(config: AgentConfig, llm_client: LLMClient) -> Agent:
+    skills: list[Skill] = []
+
+    for skill_config in config.skills:
+        skill_factory = SKILL_REGISTRY.get(skill_config.name)
+        if skill_factory is None:
+            raise ConfigError(f"Неизвестный скил {skill_config.name!r} в конфиге {config.name!r}")
+
+        skills.append(skill_factory(**skill_config.options))
+
+    return Agent(
+        llm_client=llm_client,
+        system_prompt=config.system_prompt,
+        skills=skills,
+    )
