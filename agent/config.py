@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from importlib import import_module
 from pathlib import Path
 
 import yaml
@@ -9,11 +10,34 @@ import yaml
 from agent.agent import Agent
 from agent.types import LLMClient, Skill
 
-SKILL_REGISTRY: dict[str, Callable[..., Skill]] = {}
-
 
 class ConfigError(ValueError):
     """Некорректное содержимое конфигурации агента."""
+
+
+def _create_clarification_skill(**options) -> Skill:
+    module_name = "skills.clarification.skill"
+    missing_class_message = (
+        f"Для конфига clarification нужен класс {module_name}.ClarificationSkill"
+    )
+
+    try:
+        module = import_module(module_name)
+    except ModuleNotFoundError as exc:
+        if exc.name != module_name:
+            raise
+        raise ConfigError(missing_class_message) from exc
+
+    skill_class = getattr(module, "ClarificationSkill", None)
+    if skill_class is None:
+        raise ConfigError(missing_class_message)
+
+    return skill_class(**options)
+
+
+SKILL_REGISTRY: dict[str, Callable[..., Skill]] = {
+    "clarification": _create_clarification_skill,
+}
 
 
 @dataclass

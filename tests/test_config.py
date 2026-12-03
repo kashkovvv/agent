@@ -1,4 +1,6 @@
+import sys
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -12,6 +14,8 @@ from agent.config import (
 )
 from agent.llm import FakeLLM
 from agent.types import LLMResponse, Reply, Skill, Turn, Usage
+
+CLARIFICATION_CONFIG = Path(__file__).resolve().parents[1] / "configs" / "clarification.yaml"
 
 
 def test_bare_config_loads_prompt_relative_to_yaml(
@@ -121,3 +125,38 @@ def test_load_config_reports_missing_prompt_as_file_error(tmp_path: Path) -> Non
 
     with pytest.raises(FileNotFoundError, match="missing.md"):
         load_config(config_path)
+
+
+def test_clarification_config_passes_options_to_skill(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class StubClarificationSkill(Skill):
+        def before(self, turn: Turn) -> Reply:
+            assert self.options == {
+                "threshold": 8,
+                "max_questions": 3,
+                "max_total": 5,
+                "confirm_summary": False,
+            }
+            return Reply(text="Какие записи нужно сортировать?")
+
+    module = ModuleType("skills.clarification.skill")
+    module.__dict__["ClarificationSkill"] = StubClarificationSkill
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+
+    fake_llm_client = FakeLLM([])
+    agent = build_agent(load_config(CLARIFICATION_CONFIG), llm_client=fake_llm_client)
+
+    assert agent.send("Напиши сортировку.") == "Какие записи нужно сортировать?"
+    assert fake_llm_client.calls == []
+
+
+def test_clarification_config_explains_missing_skill(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(sys.modules, "skills.clarification.skill", None)
+
+    config = load_config(CLARIFICATION_CONFIG)
+
+    with pytest.raises(ConfigError, match="ClarificationSkill"):
+        build_agent(config, llm_client=FakeLLM([]))
