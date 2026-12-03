@@ -1,7 +1,10 @@
+from functools import partial
+from importlib import import_module
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from openai import DefaultHttpxClient, InternalServerError, OpenAI
 
 from agent.llm import FakeLLM, OpenAICompatLLM, TracedLLM
 from agent.types import Event, LLMClient, LLMResponse, Message, Usage
@@ -159,3 +162,55 @@ def test_openrouter_client_sends_json_schema(monkeypatch: pytest.MonkeyPatch) ->
         extra_body={"provider": {"require_parameters": True}},
     )
     assert response == LLMResponse(text='{"answer": "Да"}', usage=Usage())
+
+
+@pytest.mark.parametrize("final_status", [200, 503])
+def test_openrouter_retries_temporary_error_once(
+    monkeypatch: pytest.MonkeyPatch, final_status: int
+) -> None:
+    transport_package = DefaultHttpxClient.__bases__[0].__module__.split(".")[0]
+    http = import_module(transport_package)
+    requests: list[object] = []
+
+    def respond_to_request(request: object):
+        requests.append(request)
+        status = 503 if len(requests) == 1 else final_status
+        if status == 503:
+            return http.Response(
+                503,
+                headers={"retry-after-ms": "1"},
+                json={"error": {"message": "Временно недоступно"}},
+            )
+        return http.Response(
+            200,
+            json={
+                "id": "test-completion",
+                "object": "chat.completion",
+                "created": 1,
+                "model": "example/model",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "Готово"},
+                        "finish_reason": "stop",
+                    }
+                ],
+            },
+        )
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    messages: list[Message] = [{"role": "user", "content": "Привет"}]
+
+    with DefaultHttpxClient(
+        transport=http.MockTransport(respond_to_request), trust_env=False
+    ) as http_client:
+        monkeypatch.setattr("agent.llm.OpenAI", partial(OpenAI, http_client=http_client))
+        llm_client = OpenAICompatLLM(model_name="example/model")
+
+        if final_status == 200:
+            assert llm_client.complete(messages).text == "Готово"
+        else:
+            with pytest.raises(InternalServerError, match="Временно недоступно"):
+                llm_client.complete(messages)
+
+    assert len(requests) == 2
