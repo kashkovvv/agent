@@ -1,12 +1,17 @@
-"""Тестовый клиент языковой модели и обёртка для трассировки вызовов."""
+"""Клиенты языковой модели, тестовые ответы и трассировка запросов."""
 
+import os
 from collections import deque
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass
 from time import perf_counter
+from typing import cast
 
-from agent.types import Event, LLMClient, LLMResponse, Message
+from openai import OpenAI
+from openai.types.chat import ChatCompletionMessageParam
+
+from agent.types import Event, LLMClient, LLMResponse, Message, Usage
 
 
 @dataclass
@@ -83,3 +88,44 @@ class TracedLLM:
         finally:
             event.ms = round((perf_counter() - started) * 1000)
             self._trace.append(event)
+
+
+class OpenAICompatLLM:
+    def __init__(self, model_name: str) -> None:
+        api_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+        if not api_key:
+            raise ValueError("Укажи OPENROUTER_API_KEY перед запуском агента")
+
+        self.model = model_name
+        self._sdk_client = OpenAI(
+            base_url="https://openrouter.ai/api/v1",
+            api_key=api_key,
+            max_retries=0,
+        )
+
+    def complete(
+        self,
+        messages: list[Message],
+        json_schema: dict | None = None,
+        temperature: float = 0.0,
+    ) -> LLMResponse:
+        if json_schema is not None:
+            raise NotImplementedError("Структурированные ответы пока не поддерживаются")
+
+        completion = self._sdk_client.chat.completions.create(
+            model=self.model,
+            messages=cast(list[ChatCompletionMessageParam], messages),
+            temperature=temperature,
+        )
+        if not completion.choices:
+            raise RuntimeError(f"OpenRouter вернул пустой список ответов для {self.model}")
+
+        text = completion.choices[0].message.content or ""
+        usage = Usage()
+        if completion.usage is not None:
+            usage = Usage(
+                input_tokens=completion.usage.prompt_tokens,
+                output_tokens=completion.usage.completion_tokens,
+            )
+
+        return LLMResponse(text=text, usage=usage)

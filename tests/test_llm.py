@@ -1,6 +1,9 @@
+from types import SimpleNamespace
+from unittest.mock import Mock
+
 import pytest
 
-from agent.llm import FakeLLM, TracedLLM
+from agent.llm import FakeLLM, OpenAICompatLLM, TracedLLM
 from agent.types import Event, LLMClient, LLMResponse, Message, Usage
 
 
@@ -95,3 +98,31 @@ def test_traced_llm_records_failed_call(monkeypatch: pytest.MonkeyPatch) -> None
             status="error",
         )
     ]
+
+
+def test_openrouter_client_returns_text_and_usage(monkeypatch: pytest.MonkeyPatch) -> None:
+    sdk_client = Mock()
+    sdk_client.chat.completions.create.return_value = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="Готово"))],
+        usage=SimpleNamespace(prompt_tokens=12, completion_tokens=4),
+    )
+    sdk_factory = Mock(return_value=sdk_client)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr("agent.llm.OpenAI", sdk_factory)
+
+    llm_client: LLMClient = OpenAICompatLLM(model_name="example/model")
+    messages: list[Message] = [{"role": "user", "content": "Привет"}]
+
+    response = llm_client.complete(messages, temperature=0.25)
+
+    sdk_factory.assert_called_once_with(
+        base_url="https://openrouter.ai/api/v1",
+        api_key="test-key",
+        max_retries=0,
+    )
+    sdk_client.chat.completions.create.assert_called_once_with(
+        model="example/model",
+        messages=messages,
+        temperature=0.25,
+    )
+    assert response == LLMResponse(text="Готово", usage=Usage(input_tokens=12, output_tokens=4))
