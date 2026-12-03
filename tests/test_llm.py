@@ -118,7 +118,7 @@ def test_openrouter_client_returns_text_and_usage(monkeypatch: pytest.MonkeyPatc
     sdk_factory.assert_called_once_with(
         base_url="https://openrouter.ai/api/v1",
         api_key="test-key",
-        max_retries=0,
+        max_retries=1,
     )
     sdk_client.chat.completions.create.assert_called_once_with(
         model="example/model",
@@ -126,3 +126,36 @@ def test_openrouter_client_returns_text_and_usage(monkeypatch: pytest.MonkeyPatc
         temperature=0.25,
     )
     assert response == LLMResponse(text="Готово", usage=Usage(input_tokens=12, output_tokens=4))
+
+
+def test_openrouter_client_sends_json_schema(monkeypatch: pytest.MonkeyPatch) -> None:
+    sdk_client = Mock()
+    sdk_client.chat.completions.create.return_value = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content='{"answer": "Да"}'))],
+        usage=None,
+    )
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr("agent.llm.OpenAI", Mock(return_value=sdk_client))
+
+    llm_client: LLMClient = OpenAICompatLLM(model_name="example/model")
+    messages: list[Message] = [{"role": "user", "content": "Ответь в JSON."}]
+    schema: dict = {
+        "type": "object",
+        "properties": {"answer": {"type": "string"}},
+        "required": ["answer"],
+        "additionalProperties": False,
+    }
+
+    response = llm_client.complete(messages, json_schema=schema)
+
+    sdk_client.chat.completions.create.assert_called_once_with(
+        model="example/model",
+        messages=messages,
+        temperature=0.0,
+        response_format={
+            "type": "json_schema",
+            "json_schema": {"name": "response", "schema": schema, "strict": True},
+        },
+        extra_body={"provider": {"require_parameters": True}},
+    )
+    assert response == LLMResponse(text='{"answer": "Да"}', usage=Usage())

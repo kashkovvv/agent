@@ -6,10 +6,11 @@ from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass
 from time import perf_counter
-from typing import cast
+from typing import TypedDict, cast
 
 from openai import OpenAI
 from openai.types.chat import ChatCompletionMessageParam
+from openai.types.shared_params import ResponseFormatJSONSchema
 
 from agent.types import Event, LLMClient, LLMResponse, Message, Usage
 
@@ -90,6 +91,11 @@ class TracedLLM:
             self._trace.append(event)
 
 
+class _CompletionOptions(TypedDict, total=False):
+    response_format: ResponseFormatJSONSchema
+    extra_body: dict[str, object]
+
+
 class OpenAICompatLLM:
     def __init__(self, model_name: str) -> None:
         api_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
@@ -100,7 +106,7 @@ class OpenAICompatLLM:
         self._sdk_client = OpenAI(
             base_url="https://openrouter.ai/api/v1",
             api_key=api_key,
-            max_retries=0,
+            max_retries=1,
         )
 
     def complete(
@@ -109,13 +115,23 @@ class OpenAICompatLLM:
         json_schema: dict | None = None,
         temperature: float = 0.0,
     ) -> LLMResponse:
+        options: _CompletionOptions = {}
         if json_schema is not None:
-            raise NotImplementedError("Структурированные ответы пока не поддерживаются")
+            options["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "response",
+                    "schema": json_schema,
+                    "strict": True,
+                },
+            }
+            options["extra_body"] = {"provider": {"require_parameters": True}}
 
         completion = self._sdk_client.chat.completions.create(
             model=self.model,
             messages=cast(list[ChatCompletionMessageParam], messages),
             temperature=temperature,
+            **options,
         )
         if not completion.choices:
             raise RuntimeError(f"OpenRouter вернул пустой список ответов для {self.model}")
