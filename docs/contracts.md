@@ -4,9 +4,6 @@
 
 Сергей первым делом создаёт их в файле `agent/types.py`. После этого правильной считается версия в коде. Если меняешь что-то в этом файле, предупреди остальных, потому что это затронет их код.
 
-Для кэша в `agent/types.py` уже добавлены `Message`, `Usage`, `LLMResponse` и
-`LLMClient` с интерфейсом ниже. Остальные классы из этого документа пока не реализованы.
-
 Значения слов «модель», «сообщение», «ход», «скил», «заметки» и других объяснены в разделе «Основные понятия» в [architecture.md](architecture.md).
 
 Почти все классы ниже — это `dataclass`, то есть обычные классы, которые только хранят данные и не содержат логики.
@@ -14,7 +11,7 @@
 ## Вызов модели
 
 ```python
-Message = dict   # {"role": "system" | "user" | "assistant", "content": str}
+Message = dict
 
 @dataclass
 class Usage:
@@ -26,17 +23,18 @@ class LLMResponse:
     text: str
     usage: Usage
     tool_calls: list[dict] = field(default_factory=list)
+    reasoning_details: list[dict] = field(default_factory=list)
 
 class LLMClient(Protocol):
     def complete(self, messages: list[Message], json_schema: dict | None = None,
                  temperature: float = 0.0) -> LLMResponse: ...
 ```
 
-`Message` — одно сообщение переписки. Это обычный словарь с двумя ключами: `role` (чьё сообщение) и `content` (текст). Отдельный класс не делаем, потому что API моделей принимает именно такие словари, и их можно передавать без преобразований.
+`Message` хранит роль `role` и содержимое `content`. В сообщении с вызовом инструмента у ассистента есть `tool_calls`, а у результата с ролью `tool` есть `tool_call_id`. Эти словари можно передавать напрямую в API.
 
 `Usage` хранит, сколько токенов ушло на вызов модели: на входе (`input_tokens`) и на выходе (`output_tokens`). По этим числам считаем стоимость.
 
-`LLMResponse` — ответ модели: текст ответа и расход токенов. Поле `tool_calls` пока всегда пустое. Оно понадобится, когда агент научится пользоваться инструментами.
+`LLMResponse` хранит текст ответа, расход токенов и запросы инструментов в `tool_calls`. Если модель присылает `reasoning_details`, агент передаёт их вместе с вызовами инструментов в следующем запросе этого хода.
 
 Это наш объект данных, а не исходный объект SDK: клиент настоящей модели должен
 собрать его из ответа API. При выдаче сохранённого ответа `CachedLLM` возвращает
@@ -52,6 +50,8 @@ class LLMClient(Protocol):
 | `temperature` | насколько случайным может быть ответ. При 0 модель на одинаковый запрос отвечает почти одинаково, поэтому в экспериментах используем 0 |
 
 `LLMClient` объявлен как `Protocol`. Это значит, что LLM-клиентом считается любой класс, у которого есть метод `complete` с такими параметрами. Наследоваться ни от чего не нужно.
+
+`ToolLLMClient` расширяет `complete` именованными параметрами `tools` и `tool_choice`. Они нужны только при включённых инструментах.
 
 ## Журнал событий (трасса)
 
@@ -70,8 +70,8 @@ class Event:
 
 | Поле | Что хранит |
 | --- | --- |
-| `kind` | источник события: `llm_client` для вызова клиента модели или `skill` для хука скила |
-| `name` | какой скил или какая модель |
+| `kind` | источник события: `llm_client` для вызова модели, `skill` для хука скила или `tool` для инструмента |
+| `name` | имя скила, модели или инструмента |
 | `data` | подробности события. Для хука есть `hook` с именем `before` или `after`. При сбое в `error` записывается сообщение исключения |
 | `ms` | сколько миллисекунд это заняло |
 | `usage` | сколько токенов потрачено, заполняется только для вызовов модели |
@@ -131,7 +131,9 @@ class Skill:
 
 ```python
 class Agent:
-    def __init__(self, llm_client: LLMClient, system_prompt: str, skills: list[Skill]): ...
+    def __init__(self, llm_client: LLMClient, system_prompt: str, skills: Sequence[Skill] = (),
+                 *, tools: Sequence[Tool] = (), workspace: str | Path = ".",
+                 max_tool_calls: int = DEFAULT_MAX_TOOL_CALLS): ...
     def send(self, text: str) -> str: ...
     history: list[Message]
     trace: list[Event]
