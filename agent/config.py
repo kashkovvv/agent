@@ -10,6 +10,8 @@ import yaml
 from agent.agent import Agent
 from agent.types import LLMClient, Skill
 
+CONFIG_DIR = Path(__file__).resolve().parents[1] / "configs"
+
 
 class ConfigError(ValueError):
     """Некорректное содержимое конфигурации агента."""
@@ -55,6 +57,8 @@ class AgentConfig:
 
 def load_config(path: str | Path) -> AgentConfig:
     config_path = Path(path)
+    if str(path) == config_path.name and not config_path.suffix and not config_path.is_file():
+        config_path = CONFIG_DIR / f"{config_path.name}.yaml"
     config_text = config_path.read_text(encoding="utf-8")
     try:
         config_data = yaml.safe_load(config_text)
@@ -63,6 +67,8 @@ def load_config(path: str | Path) -> AgentConfig:
 
     if not isinstance(config_data, dict):
         raise ConfigError(f"В файле {config_path} ожидается YAML-словарь")
+    if "model" in config_data:
+        raise ConfigError(f"Укажи модель при запуске через --model. Конфиг: {config_path}")
 
     name = config_data.get("name")
     prompt_file = config_data.get("system_prompt")
