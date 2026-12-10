@@ -1,7 +1,7 @@
 """Общие типы для клиентов языковых моделей и скилов агента."""
 
 from dataclasses import dataclass, field
-from typing import Literal, Protocol
+from typing import Literal, Protocol, TypedDict, Unpack
 
 Message = dict
 
@@ -17,6 +17,7 @@ class LLMResponse:
     text: str
     usage: Usage
     tool_calls: list[dict] = field(default_factory=list)
+    reasoning_details: list[dict] = field(default_factory=list)
 
 
 class LLMClient(Protocol):
@@ -25,6 +26,21 @@ class LLMClient(Protocol):
         messages: list[Message],
         json_schema: dict | None = None,
         temperature: float = 0.0,
+    ) -> LLMResponse: ...
+
+
+class ToolOptions(TypedDict, total=False):
+    tools: list[dict]
+    tool_choice: Literal["none"]
+
+
+class ToolLLMClient(LLMClient, Protocol):
+    def complete(
+        self,
+        messages: list[Message],
+        json_schema: dict | None = None,
+        temperature: float = 0.0,
+        **tool_options: Unpack[ToolOptions],
     ) -> LLMResponse: ...
 
 

@@ -1,9 +1,11 @@
 """Ведение одного диалога, его истории и трассы вызовов модели."""
 
 from collections.abc import Sequence
+from pathlib import Path
 from time import perf_counter
 
 from agent.llm import TracedLLM
+from agent.tools import DEFAULT_MAX_TOOL_CALLS, Tool, ToolRunner
 from agent.types import Continue, Event, LLMClient, Message, Reply, Skill, Turn
 
 
@@ -13,12 +15,17 @@ class Agent:
         llm_client: LLMClient,
         system_prompt: str,
         skills: Sequence[Skill] = (),
+        *,
+        tools: Sequence[Tool] = (),
+        workspace: str | Path = ".",
+        max_tool_calls: int = DEFAULT_MAX_TOOL_CALLS,
     ) -> None:
         self.history: list[Message] = []
         self.trace: list[Event] = []
         self._system_prompt = system_prompt
         self._skills = tuple(skills)
         self._skills_states: list[dict] = [{} for _ in self._skills]
+        self._tool_runner = ToolRunner(tools, Path(workspace), max_tool_calls) if tools else None
 
         model_name = getattr(llm_client, "model", type(llm_client).__name__)
         self._llm_client = TracedLLM(
@@ -53,7 +60,10 @@ class Agent:
             {"role": "system", "content": turn_system_prompt},
             *self.history,
         ]
-        reply = self._llm_client.complete(messages).text
+        if self._tool_runner is None:
+            reply = self._llm_client.complete(messages).text
+        else:
+            reply = self._tool_runner.complete(self._llm_client, messages, self.trace)
 
         for skill, turn in skill_turns:
             reply = self._run_after(skill, turn, reply)

@@ -214,3 +214,50 @@ def test_openrouter_retries_temporary_error_once(
                 llm_client.complete(messages)
 
     assert len(requests) == 2
+
+
+def test_openrouter_decodes_tool_calls_and_sends_tool_options(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tool = {
+        "type": "function",
+        "function": {"name": "read_file", "parameters": {"type": "object"}},
+    }
+    call = {
+        "id": "test-call",
+        "type": "function",
+        "function": {"name": "read_file", "arguments": '{"path": "notes.txt"}'},
+    }
+    reasoning = [{"type": "reasoning.encrypted", "data": "opaque"}]
+    sdk_client = Mock()
+    sdk_client.chat.completions.create.side_effect = [
+        SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(
+                        content=None,
+                        tool_calls=[Mock(model_dump=Mock(return_value=call))],
+                        reasoning_details=reasoning,
+                    )
+                ),
+            ],
+            usage=None,
+        ),
+        SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="Готово"))], usage=None
+        ),
+    ]
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr("agent.llm.OpenAI", Mock(return_value=sdk_client))
+    llm_client = OpenAICompatLLM(model_name="example/model")
+    messages = [{"role": "user", "content": "Прочитай notes.txt"}]
+
+    assert llm_client.complete(messages, tools=[tool]) == LLMResponse(
+        text="", usage=Usage(), tool_calls=[call], reasoning_details=reasoning
+    )
+    assert llm_client.complete(messages, tools=[tool], tool_choice="none").text == "Готово"
+    first, second = sdk_client.chat.completions.create.call_args_list
+    assert first.kwargs["tools"] == [tool]
+    assert "tool_choice" not in first.kwargs
+    assert second.kwargs["tool_choice"] == "none"
+    assert second.kwargs["extra_body"] == {"provider": {"require_parameters": True}}

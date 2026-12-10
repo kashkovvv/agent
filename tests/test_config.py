@@ -160,3 +160,22 @@ def test_clarification_config_explains_missing_skill(
 
     with pytest.raises(ConfigError, match="ClarificationSkill"):
         build_agent(config, llm_client=FakeLLM([]))
+
+
+@pytest.mark.parametrize(
+    ("settings", "error"),
+    [
+        ("tools: read_file", "tools"),
+        ("tools: [read_file, read_file]", "уникальными"),
+        ("tools: [unknown]", "Неизвестный инструмент"),
+        ("max_tool_calls: true", "max_tool_calls"),
+        ("max_tool_calls: 0", "max_tool_calls"),
+    ],
+)
+def test_config_rejects_invalid_tool_settings(tmp_path: Path, settings: str, error: str) -> None:
+    (tmp_path / "base.md").write_text("Помогай писать код.", encoding="utf-8")
+    path = tmp_path / "tools.yaml"
+    path.write_text(f"name: tools\nsystem_prompt: base.md\n{settings}\n", encoding="utf-8")
+
+    with pytest.raises(ConfigError, match=error):
+        build_agent(load_config(path), llm_client=FakeLLM([]))

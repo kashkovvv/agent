@@ -36,6 +36,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--trace", action="store_true", help="Печатать события, время и токены.")
     parser.add_argument("--no-cache", action="store_true", help="Отключить кэш ответов.")
     parser.add_argument("--cache-dir", type=Path, default=Path("evals/cache"), help="Папка кэша.")
+    parser.add_argument(
+        "--workspace", type=Path, default=Path("."), help="Рабочая папка инструментов."
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -46,7 +49,7 @@ def main(argv: list[str] | None = None) -> int:
             cache_dir=args.cache_dir,
             enabled=not args.no_cache,
         )
-        agent = build_agent(config, llm_client=llm_client)
+        agent = build_agent(config, llm_client=llm_client, workspace=args.workspace)
 
         while True:
             text = input("Вы: ")

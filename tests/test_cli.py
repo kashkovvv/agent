@@ -62,3 +62,32 @@ def test_cli_reports_config_error_before_creating_client(
 
     assert cli.main(["--model", "test/model", "--config", str(config)]) == 1
     assert "Укажи модель при запуске" in capsys.readouterr().err
+
+
+def test_cli_enables_configured_tool_in_explicit_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "notes.txt").write_text("Содержимое", encoding="utf-8")
+    (tmp_path / "base.md").write_text("Помогай писать код.", encoding="utf-8")
+    config = tmp_path / "tools.yaml"
+    config.write_text(
+        "name: demo\nsystem_prompt: base.md\ntools: [read_file]\nmax_tool_calls: 1\n",
+        encoding="utf-8",
+    )
+    read_file = {
+        "id": "read-1",
+        "type": "function",
+        "function": {"name": "read_file", "arguments": '{"path": "notes.txt"}'},
+    }
+    fake = FakeLLM([LLMResponse("", Usage(), [read_file]), LLMResponse("Прочитал", Usage())])
+    monkeypatch.setattr(cli, "OpenAICompatLLM", lambda *, model_name: fake)
+    answers = iter(["Прочитай файл", "/exit"])
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    args = ["--model", "test/model", "--config", str(config), "--workspace", str(workspace)]
+
+    assert cli.main([*args, "--trace", "--no-cache"]) == 0
+    assert fake.calls[1].messages[-1]["content"] == "Содержимое"
+    assert fake.calls[1].tool_choice == "none"
+    assert "[tool] read_file | ok" in capsys.readouterr().out

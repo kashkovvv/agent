@@ -6,13 +6,13 @@ from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass
 from time import perf_counter
-from typing import TypedDict, cast
+from typing import Literal, TypedDict, Unpack, cast
 
 from openai import OpenAI
-from openai.types.chat import ChatCompletionMessageParam
+from openai.types.chat import ChatCompletionMessageParam, ChatCompletionToolParam
 from openai.types.shared_params import ResponseFormatJSONSchema
 
-from agent.types import Event, LLMClient, LLMResponse, Message, Usage
+from agent.types import Event, LLMClient, LLMResponse, Message, ToolLLMClient, ToolOptions, Usage
 
 
 @dataclass
@@ -20,6 +20,8 @@ class LLMRequest:
     messages: list[Message]
     json_schema: dict | None
     temperature: float
+    tools: list[dict] | None = None
+    tool_choice: Literal["none"] | None = None
 
 
 class FakeLLM:
@@ -41,12 +43,15 @@ class FakeLLM:
         messages: list[Message],
         json_schema: dict | None = None,
         temperature: float = 0.0,
+        **tool_options: Unpack[ToolOptions],
     ) -> LLMResponse:
         self.calls.append(
             LLMRequest(
                 messages=deepcopy(messages),
                 json_schema=deepcopy(json_schema),
                 temperature=temperature,
+                tools=deepcopy(tool_options.get("tools")),
+                tool_choice=tool_options.get("tool_choice"),
             )
         )
 
@@ -70,15 +75,17 @@ class TracedLLM:
         messages: list[Message],
         json_schema: dict | None = None,
         temperature: float = 0.0,
+        **tool_options: Unpack[ToolOptions],
     ) -> LLMResponse:
         started = perf_counter()
         event = Event(kind="llm_client", name=self._model_name)
 
         try:
-            response = self._llm_client.complete(
+            response = cast(ToolLLMClient, self._llm_client).complete(
                 messages,
                 json_schema=json_schema,
                 temperature=temperature,
+                **tool_options,
             )
             event.usage = response.usage
             return response
@@ -94,6 +101,8 @@ class TracedLLM:
 class _CompletionOptions(TypedDict, total=False):
     response_format: ResponseFormatJSONSchema
     extra_body: dict[str, object]
+    tools: list[ChatCompletionToolParam]
+    tool_choice: Literal["none"]
 
 
 class OpenAICompatLLM:
@@ -114,6 +123,7 @@ class OpenAICompatLLM:
         messages: list[Message],
         json_schema: dict | None = None,
         temperature: float = 0.0,
+        **tool_options: Unpack[ToolOptions],
     ) -> LLMResponse:
         options: _CompletionOptions = {}
         if json_schema is not None:
@@ -125,6 +135,11 @@ class OpenAICompatLLM:
                     "strict": True,
                 },
             }
+        if "tools" in tool_options:
+            options["tools"] = cast(list[ChatCompletionToolParam], tool_options["tools"])
+        if "tool_choice" in tool_options:
+            options["tool_choice"] = tool_options["tool_choice"]
+        if options:
             options["extra_body"] = {"provider": {"require_parameters": True}}
 
         completion = self._sdk_client.chat.completions.create(
@@ -136,7 +151,7 @@ class OpenAICompatLLM:
         if not completion.choices:
             raise RuntimeError(f"OpenRouter вернул пустой список ответов для {self.model}")
 
-        text = completion.choices[0].message.content or ""
+        message = completion.choices[0].message
         usage = Usage()
         if completion.usage is not None:
             usage = Usage(
@@ -144,4 +159,12 @@ class OpenAICompatLLM:
                 output_tokens=completion.usage.completion_tokens,
             )
 
-        return LLMResponse(text=text, usage=usage)
+        return LLMResponse(
+            text=message.content or "",
+            usage=usage,
+            tool_calls=[
+                call.model_dump(exclude_none=True)
+                for call in getattr(message, "tool_calls", None) or []
+            ],
+            reasoning_details=getattr(message, "reasoning_details", None) or [],
+        )

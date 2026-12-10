@@ -2,10 +2,13 @@
 
 import hashlib
 import json
+from contextlib import suppress
 from dataclasses import asdict
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+from typing import Unpack, cast
 
-from agent.types import LLMClient, LLMResponse, Message, Usage
+from agent.types import LLMClient, LLMResponse, Message, ToolLLMClient, ToolOptions, Usage
 
 DEFAULT_CACHE_DIR = Path(__file__).resolve().parent / "cache"
 
@@ -28,15 +31,20 @@ class CachedLLM:
         messages: list[Message],
         json_schema: dict | None = None,
         temperature: float = 0.0,
+        **tool_options: Unpack[ToolOptions],
     ) -> LLMResponse:
+        llm_client = cast(ToolLLMClient, self.client)
         if not self.enabled:
-            return self.client.complete(messages, json_schema=json_schema, temperature=temperature)
+            return llm_client.complete(
+                messages, json_schema=json_schema, temperature=temperature, **tool_options
+            )
 
         request = {
             "model": self.model,
             "messages": messages,
             "json_schema": json_schema,
             "temperature": float(temperature),
+            **tool_options,
         }
         request_json = json.dumps(request, sort_keys=True, ensure_ascii=False)
         key = hashlib.sha256(request_json.encode("utf-8")).hexdigest()
@@ -47,10 +55,25 @@ class CachedLLM:
             return LLMResponse(
                 text=data["text"],
                 usage=Usage(),  # No model call, so no tokens spent on this request.
-                tool_calls=data["tool_calls"],
+                tool_calls=data.get("tool_calls", []),
+                reasoning_details=data.get("reasoning_details", []),
             )
 
-        response = self.client.complete(messages, json_schema=json_schema, temperature=temperature)
+        response = llm_client.complete(
+            messages, json_schema=json_schema, temperature=temperature, **tool_options
+        )
         self.cache_dir.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(asdict(response), ensure_ascii=False), encoding="utf-8")
+        payload = json.dumps(asdict(response), ensure_ascii=False)
+        temporary_path = None
+        try:
+            with NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=self.cache_dir, delete=False
+            ) as temporary_file:
+                temporary_path = Path(temporary_file.name)
+                temporary_file.write(payload)
+            temporary_path.replace(path)
+        finally:
+            if temporary_path is not None:
+                with suppress(FileNotFoundError):
+                    temporary_path.unlink()
         return response

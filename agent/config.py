@@ -8,6 +8,7 @@ from pathlib import Path
 import yaml
 
 from agent.agent import Agent
+from agent.tools import DEFAULT_MAX_TOOL_CALLS, TOOL_REGISTRY
 from agent.types import LLMClient, Skill
 
 CONFIG_DIR = Path(__file__).resolve().parents[1] / "configs"
@@ -53,6 +54,8 @@ class AgentConfig:
     name: str
     system_prompt: str
     skills: list[SkillConfig] = field(default_factory=list)
+    tools: list[str] = field(default_factory=list)
+    max_tool_calls: int = DEFAULT_MAX_TOOL_CALLS
 
 
 def load_config(path: str | Path) -> AgentConfig:
@@ -85,6 +88,14 @@ def load_config(path: str | Path) -> AgentConfig:
         raise ConfigError(f"Поле prompt_additions в {config_path} должно быть списком путей")
 
     skills = _load_skills(config_data, config_path)
+    tools = config_data.get("tools", [])
+    if not isinstance(tools, list) or not all(isinstance(tool, str) and tool for tool in tools):
+        raise ConfigError(f"Поле tools в {config_path} должно быть списком имён инструментов")
+    if len(set(tools)) != len(tools):
+        raise ConfigError(f"В tools в {config_path} имена инструментов должны быть уникальными")
+    max_tool_calls = config_data.get("max_tool_calls", DEFAULT_MAX_TOOL_CALLS)
+    if type(max_tool_calls) is not int or max_tool_calls < 1:
+        raise ConfigError(f"Поле max_tool_calls в {config_path} должно быть положительным целым")
     prompt_files = [prompt_file, *prompt_additions]
     system_prompt = "\n\n".join(
         (config_path.parent / file_name).read_text(encoding="utf-8").strip()
@@ -95,6 +106,8 @@ def load_config(path: str | Path) -> AgentConfig:
         name=name,
         system_prompt=system_prompt,
         skills=skills,
+        tools=tools,
+        max_tool_calls=max_tool_calls,
     )
 
 
@@ -123,7 +136,9 @@ def _load_skills(config_data: dict, config_path: Path) -> list[SkillConfig]:
     return skills
 
 
-def build_agent(config: AgentConfig, llm_client: LLMClient) -> Agent:
+def build_agent(
+    config: AgentConfig, llm_client: LLMClient, *, workspace: str | Path = "."
+) -> Agent:
     skills: list[Skill] = []
 
     for skill_config in config.skills:
@@ -133,8 +148,18 @@ def build_agent(config: AgentConfig, llm_client: LLMClient) -> Agent:
 
         skills.append(skill_factory(**skill_config.options))
 
+    tools = []
+    for name in config.tools:
+        tool = TOOL_REGISTRY.get(name)
+        if tool is None:
+            raise ConfigError(f"Неизвестный инструмент {name!r} в конфиге {config.name!r}")
+        tools.append(tool)
+
     return Agent(
         llm_client=llm_client,
         system_prompt=config.system_prompt,
         skills=skills,
+        tools=tools,
+        workspace=workspace,
+        max_tool_calls=config.max_tool_calls,
     )
