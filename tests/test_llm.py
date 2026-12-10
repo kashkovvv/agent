@@ -1,13 +1,14 @@
 from functools import partial
 from importlib import import_module
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 from openai import AuthenticationError, DefaultHttpxClient, InternalServerError, OpenAI
 
-from agent.llm import FakeLLM, OpenAICompatLLM, TracedLLM
+from agent.llm import AICrewLLM, FakeLLM, IncompleteStreamError, OpenAICompatLLM, TracedLLM
 from agent.types import Event, LLMClient, LLMResponse, Message, Usage
+from evals.cache import CachedLLM
 
 
 def test_fake_llm_returns_responses_in_order() -> None:
@@ -287,3 +288,65 @@ def test_openrouter_with_injected_sdk_does_not_retry_authentication_failure(
             llm_client.complete([{"role": "user", "content": "Привет"}])
 
     assert len(requests) == 1
+
+
+def _chunk(content: str | None = None, *, finish: str | None = None) -> SimpleNamespace:
+    choice = SimpleNamespace(delta=SimpleNamespace(content=content), finish_reason=finish)
+    return SimpleNamespace(choices=[choice], usage=None)
+
+
+def _aicrew_sdk(monkeypatch, chunks) -> Mock:
+    sdk = Mock()
+    stream = MagicMock()
+    stream.__enter__.return_value = stream
+    stream.__iter__.return_value = iter(chunks)
+    sdk.chat.completions.create.return_value = stream
+    monkeypatch.setenv("AICREW_API_KEY", "test-only")
+    monkeypatch.setattr("agent.llm.OpenAI", Mock(return_value=sdk))
+    return sdk
+
+
+def test_aicrew_collects_stream_text_and_usage(monkeypatch: pytest.MonkeyPatch) -> None:
+    usage_chunk = SimpleNamespace(
+        choices=[], usage=SimpleNamespace(prompt_tokens=7, completion_tokens=3)
+    )
+    sdk = _aicrew_sdk(
+        monkeypatch, [_chunk(), _chunk("Пере"), _chunk("нос"), _chunk(finish="stop"), usage_chunk]
+    )
+    messages = [{"role": "user", "content": "Привет"}]
+
+    assert AICrewLLM("think").complete(messages) == LLMResponse("Перенос", Usage(7, 3))
+    sdk.chat.completions.create.assert_called_once_with(
+        model="think", messages=messages, temperature=0.0, stream=True
+    )
+    sdk.chat.completions.create.return_value.__exit__.assert_called_once()
+
+
+@pytest.mark.parametrize("raise_during_stream", [True, False])
+def test_aicrew_interrupted_stream_is_not_cached(tmp_path, monkeypatch, raise_during_stream):
+    def chunks():
+        yield _chunk("Неполный ответ")
+        if raise_during_stream:
+            raise ConnectionError("broken stream")
+
+    sdk = _aicrew_sdk(monkeypatch, chunks())
+    cached = CachedLLM(AICrewLLM("think"), model="think", cache_dir=tmp_path)
+    error = ConnectionError if raise_during_stream else IncompleteStreamError
+
+    with pytest.raises(error):
+        cached.complete([{"role": "user", "content": "Привет"}])
+    assert not list(tmp_path.iterdir())
+    sdk.chat.completions.create.return_value.__exit__.assert_called_once()
+
+
+def test_aicrew_rejects_schema_and_tool_options(monkeypatch: pytest.MonkeyPatch) -> None:
+    sdk = _aicrew_sdk(monkeypatch, [])
+    client = AICrewLLM("think")
+    messages = [{"role": "user", "content": "Привет"}]
+    with pytest.raises(ValueError, match="AICrew"):
+        client.complete(messages, json_schema={})
+    with pytest.raises(ValueError, match="инструмент"):
+        client.complete(messages, tools=[])
+    with pytest.raises(ValueError, match="инструмент"):
+        client.complete(messages, tool_choice="none")
+    sdk.chat.completions.create.assert_not_called()

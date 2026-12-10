@@ -1,73 +1,225 @@
-"""Ручной диалог с агентом через OpenRouter."""
+"""Ручной диалог с агентом через OpenRouter или AICrew."""
 
 import argparse
 import json
 import sys
+from contextlib import nullcontext
+from dataclasses import asdict
+from math import isfinite
 from pathlib import Path
 from time import perf_counter
+from typing import TextIO
 
-from openai import OpenAIError
+from openai import (
+    APIConnectionError,
+    APIStatusError,
+    APITimeoutError,
+    OpenAIError,
+)
 
-from agent.config import build_agent, load_config
-from agent.llm import OpenAICompatLLM
-from agent.types import Event
+from agent.config import AgentConfig, ConfigError, build_agent, load_config
+from agent.llm import (
+    AICREW_KEY,
+    OPENROUTER_KEY,
+    AICrewLLM,
+    FakeLLM,
+    IncompleteStreamError,
+    OpenAICompatLLM,
+)
+from agent.types import AgentProtocol, Event, Usage
 from evals.cache import CachedLLM
 
 
-def _print_trace(events: list[Event], elapsed_ms: int) -> None:
-    input_tokens = output_tokens = 0
+def _total_usage(events: list[Event]) -> Usage | None:
+    total = Usage()
+    for event in events:
+        if event.kind == "llm_client" and event.usage is None:
+            return None
+        if event.usage is not None:
+            total.input_tokens += event.usage.input_tokens
+            total.output_tokens += event.usage.output_tokens
+    return total
+
+
+def _usage_text(usage: Usage | None) -> str:
+    if usage is None:
+        return "токены вход/выход: нет данных"
+    return f"токены вход/выход {usage.input_tokens}/{usage.output_tokens}"
+
+
+def _print_trace(events: list[Event], elapsed_ms: int, usage: Usage | None) -> None:
     for event in events:
         parts = [f"[{event.kind}] {event.name}", event.status, f"{event.ms} мс"]
-        if event.usage is not None:
-            usage = event.usage
-            input_tokens += usage.input_tokens
-            output_tokens += usage.output_tokens
-            parts.append(f"токены вход/выход {usage.input_tokens}/{usage.output_tokens}")
+        if event.kind == "llm_client" or event.usage is not None:
+            parts.append(_usage_text(event.usage))
         if event.data:
             parts.append(json.dumps(event.data, ensure_ascii=False, default=str))
         print(" | ".join(parts))
-    print(f"Ход: {elapsed_ms} мс | токены вход/выход {input_tokens}/{output_tokens}")
+    print(f"Ход: {elapsed_ms} мс | {_usage_text(usage)}")
+
+
+def _safe_event(event: Event, tools: list[str]) -> dict:
+    data = {}
+    name = event.name
+    if event.kind == "skill":
+        for key, allowed in (("hook", ("before", "after")), ("decision", ("continue", "reply"))):
+            if event.data.get(key) in allowed:
+                data[key] = event.data[key]
+        if isinstance(event.data.get("changed"), bool):
+            data["changed"] = event.data["changed"]
+    if event.kind == "tool" and name not in tools and name not in ("limit", "invalid_call"):
+        name = "unknown_tool"
+    return {
+        "kind": event.kind,
+        "name": name,
+        "status": event.status,
+        "ms": event.ms,
+        "usage": asdict(event.usage) if event.usage is not None else None,
+        "data": data,
+    }
+
+
+def _model_error(exc: Exception, provider: str) -> str:
+    key = AICREW_KEY if provider == "aicrew" else OPENROUTER_KEY
+    if isinstance(exc, (APITimeoutError, TimeoutError)):
+        return "Истекло время ожидания модели. Проверьте соединение или увеличьте --timeout."
+    if isinstance(exc, (APIConnectionError, ConnectionError, IncompleteStreamError)):
+        return "Сбой соединения с моделью. Проверьте сеть и доступность API, затем повторите."
+    if isinstance(exc, APIStatusError):
+        if exc.status_code in (401, 403):
+            return f"Ошибка авторизации ({exc.status_code}). Проверьте {key} и доступ к модели."
+        if exc.status_code == 429:
+            return "Лимит запросов (429). Подождите и проверьте квоту провайдера."
+        return f"Ошибка API ({exc.status_code}). Проверьте имя модели и доступность провайдера."
+    if isinstance(exc, OpenAIError):
+        return "Ошибка API. Проверьте доступность провайдера и параметры запуска."
+    return f"Ход завершился ошибкой ({type(exc).__name__}). Подробности доступны с --trace."
+
+
+def _dialogue(
+    agent: AgentProtocol, args: argparse.Namespace, config: AgentConfig, trace_file: TextIO | None
+) -> int:
+    turn = 0
+    while True:
+        text = input("Вы: ")
+        if text.strip() == "/exit":
+            return 0
+        if not text.strip():
+            continue
+
+        turn += 1
+        trace_start = len(agent.trace)
+        started = perf_counter()
+        error = None
+        reply = None
+        try:
+            reply = agent.send(text)
+        except Exception as exc:  # noqa: BLE001 - Save the trace of any failed turn.
+            error = _model_error(exc, args.provider)
+        elapsed_ms = round((perf_counter() - started) * 1000)
+        if reply is not None:
+            print(f"Агент: {reply}")
+
+        if args.trace or trace_file is not None:
+            events = agent.trace[trace_start:]
+            usage = _total_usage(events)
+            if trace_file is not None:
+                record = {
+                    "provider": args.provider,
+                    "model": args.model,
+                    "config": config.name,
+                    "turn": turn,
+                    "status": "error" if error is not None else "ok",
+                    "ms": elapsed_ms,
+                    "usage": asdict(usage) if usage is not None else None,
+                    "events": [_safe_event(event, config.tools) for event in events],
+                }
+                trace_file.write(json.dumps(record, ensure_ascii=False) + "\n")
+                trace_file.flush()
+            if args.trace:
+                _print_trace(events, elapsed_ms, usage)
+        if error is not None:
+            print(f"Ошибка: {error}", file=sys.stderr)
+            return 1
+
+
+def _positive_timeout(value: str) -> float:
+    try:
+        seconds = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("ожидается положительное число секунд") from None
+    if not isfinite(seconds) or seconds <= 0:
+        raise argparse.ArgumentTypeError("ожидается положительное число секунд")
+    return seconds
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Ручной диалог с агентом через OpenRouter.")
+    parser = argparse.ArgumentParser(
+        description="Ручной диалог с агентом через OpenRouter или AICrew."
+    )
     parser.add_argument("--config", default="bare", help="Имя варианта или путь к YAML.")
-    parser.add_argument("--model", required=True, help="Идентификатор модели OpenRouter.")
+    parser.add_argument("--check-config", action="store_true", help="Проверить конфиг без API.")
+    parser.add_argument("--provider", choices=("openrouter", "aicrew"), default="openrouter")
+    parser.add_argument("--model", help="Идентификатор модели у выбранного провайдера.")
+    parser.add_argument(
+        "--timeout",
+        type=_positive_timeout,
+        metavar="SECONDS",
+        help="Таймаут SDK (по умолчанию 60 с).",
+    )
     parser.add_argument("--trace", action="store_true", help="Печатать события, время и токены.")
+    parser.add_argument(
+        "--trace-file", type=Path, metavar="PATH", help="Дописывать трассу ходов в JSONL."
+    )
     parser.add_argument("--no-cache", action="store_true", help="Отключить кэш ответов.")
     parser.add_argument("--cache-dir", type=Path, default=Path("evals/cache"), help="Папка кэша.")
     parser.add_argument(
         "--workspace", type=Path, default=Path("."), help="Рабочая папка инструментов."
     )
     args = parser.parse_args(argv)
+    if not args.check_config and (args.model is None or not args.model.strip()):
+        parser.error("для диалога укажи --model")
 
     try:
         config = load_config(args.config)
+        if args.provider == "aicrew" and (
+            config.tools or any(skill.name == "clarification" for skill in config.skills)
+        ):
+            raise ConfigError("AICrew не поддерживает скил clarification и инструменты.")
+
+        if args.check_config:
+            build_agent(config, llm_client=FakeLLM([]), workspace=args.workspace)
+            print(f"Вариант: {config.name}")
+            print(f"Скилы: {', '.join(skill.name for skill in config.skills) or 'нет'}")
+            print(f"Инструменты: {', '.join(config.tools) or 'нет'}")
+            if config.tools:
+                print(f"Рабочая папка: {args.workspace.resolve()}")
+                print(f"Лимит вызовов на ход: {config.max_tool_calls}")
+            return 0
+
+        client_class = AICrewLLM if args.provider == "aicrew" else OpenAICompatLLM
+        cache_dir = args.cache_dir / "aicrew" if args.provider == "aicrew" else args.cache_dir
         llm_client = CachedLLM(
-            client=OpenAICompatLLM(model_name=args.model),
+            client=client_class(model_name=args.model, timeout=args.timeout),
             model=args.model,
-            cache_dir=args.cache_dir,
+            cache_dir=cache_dir,
             enabled=not args.no_cache,
         )
         agent = build_agent(config, llm_client=llm_client, workspace=args.workspace)
 
-        while True:
-            text = input("Вы: ")
-            if text.strip() == "/exit":
-                return 0
-            if not text.strip():
-                continue
-            trace_start = len(agent.trace)
-            started = perf_counter()
-            reply = agent.send(text)
-            elapsed_ms = round((perf_counter() - started) * 1000)
-            print(f"Агент: {reply}")
-            if args.trace:
-                _print_trace(agent.trace[trace_start:], elapsed_ms)
+        try:
+            trace_file = args.trace_file.open("a", encoding="utf-8") if args.trace_file else None
+        except OSError as exc:
+            raise OSError(f"Не удалось открыть --trace-file: {exc}") from exc
+        with trace_file if trace_file is not None else nullcontext():
+            return _dialogue(agent, args, config, trace_file)
     except EOFError:
         return 0
     except KeyboardInterrupt:
         return 130
-    except (OpenAIError, OSError, RuntimeError, ValueError, TypeError, ImportError) as exc:
+    except (OSError, RuntimeError, ValueError, TypeError, ImportError) as exc:
         print(f"Ошибка: {exc}", file=sys.stderr)
+        return 1
+    except OpenAIError as exc:
+        print(f"Ошибка: {_model_error(exc, args.provider)}", file=sys.stderr)
         return 1

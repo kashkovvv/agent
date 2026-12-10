@@ -1,19 +1,32 @@
+import json
 import subprocess
 import sys
+from importlib import import_module
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock
 
 import pytest
+from openai import (
+    APIConnectionError,
+    APITimeoutError,
+    AuthenticationError,
+    DefaultHttpxClient,
+    RateLimitError,
+)
 
 from agent import cli
+from agent.config import SKILL_REGISTRY
 from agent.llm import FakeLLM
-from agent.types import LLMResponse, Usage
+from agent.types import Continue, LLMResponse, Skill, Turn, Usage
+from evals.cache import CachedLLM
 
 
 def test_cli_traces_each_turn_and_replays_cached_answers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     fake = FakeLLM([LLMResponse("Ответ 1", Usage(7, 2)), LLMResponse("Ответ 2", Usage(9, 3))])
-    monkeypatch.setattr(cli, "OpenAICompatLLM", lambda *, model_name: fake)
+    monkeypatch.setattr(cli, "OpenAICompatLLM", lambda *, model_name, timeout: fake)
     argv = [
         "--config",
         "prompt_only",
@@ -43,7 +56,7 @@ def test_cli_no_cache_and_eof(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     fake = FakeLLM([LLMResponse("Ответ", Usage())])
-    monkeypatch.setattr(cli, "OpenAICompatLLM", lambda *, model_name: fake)
+    monkeypatch.setattr(cli, "OpenAICompatLLM", lambda *, model_name, timeout: fake)
 
     def read(prompt: str) -> str:
         if fake.calls:
@@ -84,7 +97,7 @@ def test_cli_enables_configured_tool_in_explicit_workspace(
         "function": {"name": "read_file", "arguments": '{"path": "notes.txt"}'},
     }
     fake = FakeLLM([LLMResponse("", Usage(), [read_file]), LLMResponse("Прочитал", Usage())])
-    monkeypatch.setattr(cli, "OpenAICompatLLM", lambda *, model_name: fake)
+    monkeypatch.setattr(cli, "OpenAICompatLLM", lambda *, model_name, timeout: fake)
     answers = iter(["Прочитай файл", "/exit"])
     monkeypatch.setattr("builtins.input", lambda _: next(answers))
     args = ["--model", "test/model", "--config", str(config), "--workspace", str(workspace)]
@@ -109,7 +122,7 @@ def test_cli_runs_configured_tool_through_tracing_and_cache(tmp_path, monkeypatc
         "function": {"name": "read_file", "arguments": '{"path":"note.txt"}'},
     }
     llm = FakeLLM([LLMResponse("", Usage(5, 1), [request]), LLMResponse("Готово", Usage(9, 2))])
-    monkeypatch.setattr(cli, "OpenAICompatLLM", lambda *, model_name: llm)
+    monkeypatch.setattr(cli, "OpenAICompatLLM", lambda *, model_name, timeout: llm)
     messages = iter(["Прочитай файл", "/exit"])
     monkeypatch.setattr("builtins.input", lambda prompt: next(messages))
     cache_dir = tmp_path / "cache"
@@ -156,3 +169,255 @@ def test_module_cli_help_works_without_a_key(monkeypatch) -> None:
     )
     assert result.returncode == 0
     assert "--model" in result.stdout and "--trace" in result.stdout
+
+
+def _config_file(tmp_path: Path, settings: str) -> Path:
+    (tmp_path / "prompt.md").write_text("Prompt", encoding="utf-8")
+    config = tmp_path / "demo.yaml"
+    config.write_text(f"name: demo\nsystem_prompt: prompt.md\n{settings}\n", encoding="utf-8")
+    return config
+
+
+def test_check_config_without_api(monkeypatch, capsys, tmp_path) -> None:
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.delenv("AICREW_API_KEY", raising=False)
+    sdk = Mock(side_effect=AssertionError("SDK should not be initialized"))
+    monkeypatch.setattr("agent.llm.OpenAI", sdk)
+
+    assert cli.main(["--check-config", "--config", "clarification"]) == 0
+    output = capsys.readouterr().out
+    assert "Вариант: clarification" in output
+    assert "Скилы: clarification" in output
+    assert "Инструменты: нет" in output
+
+    config = _config_file(tmp_path, "tools: [read_file]\nmax_tool_calls: 2")
+    args = ["--check-config", "--config", str(config), "--workspace", str(tmp_path)]
+    assert cli.main(args) == 0
+    output = capsys.readouterr().out
+    assert "Инструменты: read_file" in output
+    assert f"Рабочая папка: {tmp_path.resolve()}" in output
+    assert "Лимит вызовов на ход: 2" in output
+
+    assert cli.main([*args, "--workspace", str(config)]) == 1
+    assert "workspace is not a directory" in capsys.readouterr().err
+    sdk.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("settings", "error"),
+    [
+        ("skills: [{name: missing}]", "Неизвестный скил"),
+        ("tools: [missing]", "Неизвестный инструмент"),
+        ("provider: aicrew", "через --provider"),
+    ],
+)
+def test_check_config_rejects_invalid_settings(tmp_path, capsys, settings, error) -> None:
+    config = _config_file(tmp_path, settings)
+    assert cli.main(["--check-config", "--config", str(config)]) == 1
+    assert error in capsys.readouterr().err
+
+
+def test_normal_dialogue_requires_model() -> None:
+    with pytest.raises(SystemExit) as exc:
+        cli.main([])
+    assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "nan", "inf", "wrong"])
+def test_timeout_must_be_positive_and_finite(value: str) -> None:
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--check-config", "--timeout", value])
+    assert exc.value.code == 2
+
+
+def test_cli_saves_successful_and_failed_turns(tmp_path, monkeypatch, capsys) -> None:
+    class TestSkill(Skill):
+        name = "test_skill"
+
+        def before(self, turn: Turn) -> Continue:
+            return Continue()
+
+    monkeypatch.setitem(SKILL_REGISTRY, TestSkill.name, TestSkill)
+    config = _config_file(tmp_path, "skills: [{name: test_skill}]\ntools: [read_file]")
+    read_file = {
+        "id": "secret-api-call-id",
+        "type": "function",
+        "function": {"name": "read_file", "arguments": '{"path":"private-tool-argument"}'},
+    }
+    replies = iter(
+        [LLMResponse("private-reply", Usage(3, 5)), LLMResponse("", Usage(2, 1), [read_file])]
+    )
+
+    def respond(messages):
+        try:
+            return next(replies)
+        except StopIteration:
+            raise RuntimeError("Authorization: Bearer sk-test-secret, raw API response") from None
+
+    fake = FakeLLM(respond)
+    monkeypatch.setattr(cli, "OpenAICompatLLM", lambda **kwargs: fake)
+    inputs = iter(["", "private-user", "another-user"])
+    monkeypatch.setattr("builtins.input", lambda _: next(inputs))
+    trace = tmp_path / "trace.jsonl"
+
+    assert (
+        cli.main(
+            [
+                "--model",
+                "test/model",
+                "--config",
+                str(config),
+                "--trace",
+                "--trace-file",
+                str(trace),
+                "--no-cache",
+            ]
+        )
+        == 1
+    )
+    output = capsys.readouterr()
+    assert "Агент: private-reply" in output.out
+    assert output.out.count("Ход:") == 2
+    assert "Ошибка" in output.err
+
+    contents = trace.read_text(encoding="utf-8")
+    for private in (
+        "private-user",
+        "another-user",
+        "private-reply",
+        "Authorization",
+        "sk-test-secret",
+        "raw API response",
+        "secret-api-call-id",
+        "private-tool-argument",
+    ):
+        assert private not in contents
+    first, second = map(json.loads, contents.splitlines())
+    assert [(row["turn"], row["status"]) for row in (first, second)] == [(1, "ok"), (2, "error")]
+    assert first["provider"] == "openrouter" and first["model"] == "test/model"
+    assert first["config"] == "demo" and first["ms"] >= 0
+    assert first["usage"] == {"input_tokens": 3, "output_tokens": 5}
+    assert [(event["kind"], event["status"]) for event in second["events"]] == [
+        ("skill", "ok"),
+        ("llm_client", "ok"),
+        ("tool", "error"),
+        ("llm_client", "error"),
+    ]
+    assert second["events"][0]["data"] == {"hook": "before", "decision": "continue"}
+    assert second["events"][2]["name"] == "read_file"
+    assert second["events"][1]["usage"] == {"input_tokens": 2, "output_tokens": 1}
+    assert second["usage"] is None
+
+
+def test_cli_rejects_unwritable_trace_before_model_request(tmp_path, monkeypatch, capsys) -> None:
+    model = Mock(spec=FakeLLM)
+    monkeypatch.setattr(cli, "OpenAICompatLLM", Mock(return_value=model))
+    assert cli.main(["--model", "think", "--trace-file", str(tmp_path)]) == 1
+    assert "Не удалось открыть --trace-file" in capsys.readouterr().err
+    model.complete.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("error_type", "status", "hint"),
+    [
+        (RateLimitError, 429, "Лимит запросов (429)"),
+        (AuthenticationError, 401, "Проверьте OPENROUTER_API_KEY"),
+        (APIConnectionError, None, "Проверьте сеть"),
+        (APITimeoutError, None, "увеличьте --timeout"),
+    ],
+)
+def test_cli_explains_sdk_error_and_sets_timeout(monkeypatch, capsys, error_type, status, hint):
+    http = import_module(DefaultHttpxClient.__bases__[0].__module__.split(".")[0])
+    request = http.Request("POST", "https://openrouter.ai/api/v1/chat/completions")
+    if status is None:
+        error = error_type(request=request)
+    else:
+        response = http.Response(status, request=request)
+        error = error_type("raw provider error", response=response, body=None)
+    sdk = Mock()
+    sdk.chat.completions.create.side_effect = error
+    sdk_factory = Mock(return_value=sdk)
+    monkeypatch.setattr("agent.llm.OpenAI", sdk_factory)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter")
+    monkeypatch.setattr("builtins.input", lambda _: "Запрос")
+
+    assert cli.main(["--model", "think", "--timeout", "2.5", "--no-cache"]) == 1
+    assert hint in capsys.readouterr().err
+    assert sdk_factory.call_args.kwargs["timeout"] == 2.5
+    assert sdk_factory.call_args.kwargs["max_retries"] == 1
+    sdk.chat.completions.create.assert_called_once()
+
+
+@pytest.mark.parametrize("use_tools", [False, True])
+def test_aicrew_rejects_unsupported_config_before_sdk(tmp_path, monkeypatch, capsys, use_tools):
+    config = _config_file(tmp_path, "tools: [read_file]") if use_tools else "clarification"
+    sdk = Mock(side_effect=AssertionError("SDK should not be initialized"))
+    monkeypatch.setattr("agent.llm.OpenAI", sdk)
+    assert cli.main(["--provider", "aicrew", "--config", str(config), "--model", "think"]) == 1
+    assert "AICrew не поддерживает" in capsys.readouterr().err
+    sdk.assert_not_called()
+
+
+def test_providers_use_separate_keys_and_cache(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter")
+    monkeypatch.delenv("AICREW_API_KEY", raising=False)
+    args = ["--model", "think", "--cache-dir", str(tmp_path), "--trace"]
+    assert cli.main([*args, "--provider", "aicrew"]) == 1
+    assert "AICREW_API_KEY" in capsys.readouterr().err
+    monkeypatch.setenv("AICREW_API_KEY", "test-aicrew")
+
+    openrouter_sdk = Mock()
+    aicrew_sdk = Mock()
+    stream = MagicMock()
+    stream.__enter__.return_value = stream
+    stream.__iter__.return_value = iter(
+        [
+            SimpleNamespace(
+                usage=None,
+                choices=[
+                    SimpleNamespace(delta=SimpleNamespace(content="AICrew"), finish_reason="stop")
+                ],
+            ),
+        ]
+    )
+    aicrew_sdk.chat.completions.create.return_value = stream
+    sdk_factory = Mock(side_effect=[openrouter_sdk, aicrew_sdk, aicrew_sdk])
+    monkeypatch.setattr("agent.llm.OpenAI", sdk_factory)
+
+    prompt = cli.load_config("bare").system_prompt
+    messages = [{"role": "system", "content": prompt}, {"role": "user", "content": "Запрос"}]
+    CachedLLM(FakeLLM(["OpenRouter"]), model="think", cache_dir=tmp_path).complete(messages)
+    assert len(list(tmp_path.glob("*.json"))) == 1
+    trace = tmp_path / "trace.jsonl"
+    for provider, reply, tokens in [
+        ("openrouter", "OpenRouter", "0/0"),
+        ("aicrew", "AICrew", "нет данных"),
+        ("aicrew", "AICrew", "0/0"),
+    ]:
+        inputs = iter(["Запрос", "/exit"])
+        monkeypatch.setattr("builtins.input", lambda _, inputs=inputs: next(inputs))
+        assert (
+            cli.main([*args, "--provider", provider, "--timeout", "4", "--trace-file", str(trace)])
+            == 0
+        )
+        output = capsys.readouterr().out
+        assert f"Агент: {reply}" in output
+        assert tokens in output
+    rows = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
+    assert [row["provider"] for row in rows] == ["openrouter", "aicrew", "aicrew"]
+    assert [row["usage"] for row in rows] == [
+        {"input_tokens": 0, "output_tokens": 0},
+        None,
+        {"input_tokens": 0, "output_tokens": 0},
+    ]
+    assert len(list((tmp_path / "aicrew").glob("*.json"))) == 1
+    assert [
+        (call.kwargs["base_url"], call.kwargs["api_key"], call.kwargs["timeout"])
+        for call in sdk_factory.call_args_list
+    ] == [
+        ("https://openrouter.ai/api/v1", "test-openrouter", 4.0),
+        ("https://aicrew.fun/v1", "test-aicrew", 4.0),
+        ("https://aicrew.fun/v1", "test-aicrew", 4.0),
+    ]
+    openrouter_sdk.chat.completions.create.assert_not_called()
+    aicrew_sdk.chat.completions.create.assert_called_once()

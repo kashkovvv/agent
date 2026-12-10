@@ -17,6 +17,33 @@ from openai.types.shared_params import ResponseFormatJSONSchema
 
 from agent.types import Event, LLMClient, LLMResponse, Message, ToolLLMClient, ToolOptions, Usage
 
+DEFAULT_TIMEOUT = 60.0
+OPENROUTER_KEY = "OPENROUTER_API_KEY"
+AICREW_KEY = "AICREW_API_KEY"
+
+
+class IncompleteStreamError(RuntimeError):
+    """Поток закончился без завершающего чанка."""
+
+
+def _create_sdk(
+    base_url: str, key_name: str, client: OpenAI | None, timeout: float | None
+) -> OpenAI:
+    if client is not None:
+        if timeout is None:
+            return client.with_options(max_retries=1)
+        return client.with_options(max_retries=1, timeout=timeout)
+
+    api_key = os.environ.get(key_name, "").strip()
+    if not api_key:
+        raise ValueError(f"Укажи {key_name} перед запуском агента")
+    return OpenAI(
+        base_url=base_url,
+        api_key=api_key,
+        max_retries=1,
+        timeout=DEFAULT_TIMEOUT if timeout is None else timeout,
+    )
+
 
 @dataclass
 class LLMRequest:
@@ -117,21 +144,13 @@ class _CompletionOptions(TypedDict, total=False):
 
 
 class OpenAICompatLLM:
-    def __init__(self, model_name: str, *, client: OpenAI | None = None) -> None:
+    def __init__(
+        self, model_name: str, *, timeout: float | None = None, client: OpenAI | None = None
+    ) -> None:
         self.model = model_name
-        if client is None:
-            api_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
-            if not api_key:
-                raise ValueError("Укажи OPENROUTER_API_KEY перед запуском агента")
-            client = OpenAI(
-                base_url="https://openrouter.ai/api/v1",
-                api_key=api_key,
-                max_retries=1,
-                timeout=60.0,
-            )
-        else:
-            client = client.with_options(max_retries=1)
-        self._sdk_client = client
+        self._sdk_client = _create_sdk(
+            "https://openrouter.ai/api/v1", OPENROUTER_KEY, client, timeout
+        )
 
     def complete(
         self,
@@ -185,3 +204,48 @@ class OpenAICompatLLM:
             ],
             reasoning_details=getattr(message, "reasoning_details", None) or [],
         )
+
+
+class AICrewLLM:
+    def __init__(
+        self, model_name: str, *, timeout: float | None = None, client: OpenAI | None = None
+    ) -> None:
+        self.model = model_name
+        self._sdk_client = _create_sdk("https://aicrew.fun/v1", AICREW_KEY, client, timeout)
+
+    def complete(
+        self,
+        messages: list[Message],
+        json_schema: dict | None = None,
+        temperature: float = 0.0,
+        **tool_options: Unpack[ToolOptions],
+    ) -> LLMResponse:
+        if json_schema is not None or tool_options:
+            raise ValueError(
+                "AICrew поддерживает только текстовые запросы без JSON Schema и инструментов"
+            )
+
+        parts: list[str] = []
+        usage = None
+        finished = False
+        with self._sdk_client.chat.completions.create(
+            model=self.model,
+            messages=cast(list[ChatCompletionMessageParam], messages),
+            temperature=temperature,
+            stream=True,
+        ) as stream:
+            for chunk in stream:
+                if chunk.usage is not None:
+                    usage = Usage(
+                        chunk.usage.prompt_tokens or 0, chunk.usage.completion_tokens or 0
+                    )
+                if chunk.choices:
+                    choice = chunk.choices[0]
+                    if choice.delta.content:
+                        parts.append(choice.delta.content)
+                    if choice.finish_reason is not None:
+                        finished = True
+
+        if not finished:
+            raise IncompleteStreamError("Поток AICrew завершился без finish_reason")
+        return LLMResponse(text="".join(parts), usage=usage)

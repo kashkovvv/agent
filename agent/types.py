@@ -15,7 +15,7 @@ class Usage:
 @dataclass
 class LLMResponse:
     text: str
-    usage: Usage = field(default_factory=Usage)
+    usage: Usage | None = field(default_factory=Usage)
     tool_calls: list[dict] = field(default_factory=list)
     reasoning_details: list[dict] = field(default_factory=list)
 

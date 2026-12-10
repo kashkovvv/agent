@@ -21,7 +21,7 @@ class Usage:
 @dataclass
 class LLMResponse:
     text: str
-    usage: Usage = field(default_factory=Usage)
+    usage: Usage | None = field(default_factory=Usage)
     tool_calls: list[dict] = field(default_factory=list)
     reasoning_details: list[dict] = field(default_factory=list)
 
@@ -40,6 +40,7 @@ class LLMClient(Protocol):
 собрать его из ответа API. При выдаче сохранённого ответа `CachedLLM` возвращает
 `Usage(0, 0)`, поскольку нового обращения к модели не было. Исходные токены
 сохраняются в файле кэша.
+Для ответа AICrew без данных о расходе клиент возвращает `usage=None`.
 
 `LLMClient` описывает, как выглядит любой LLM-клиент. У него один метод `complete`, параметры такие:
 

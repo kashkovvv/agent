@@ -72,6 +72,8 @@ def load_config(path: str | Path) -> AgentConfig:
         raise ConfigError(f"В файле {config_path} ожидается YAML-словарь")
     if "model" in config_data:
         raise ConfigError(f"Укажи модель при запуске через --model. Конфиг: {config_path}")
+    if "provider" in config_data:
+        raise ConfigError(f"Укажи провайдера при запуске через --provider. Конфиг: {config_path}")
 
     name = config_data.get("name")
     prompt_file = config_data.get("system_prompt")
