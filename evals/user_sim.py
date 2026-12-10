@@ -13,8 +13,8 @@ CODE_BLOCK = re.compile(r"(?ms)^ {0,3}(\x60{3,}|~{3,})[^\n]*\n.*?^ {0,3}\1[\x60~
 
 
 class UserSimulator:
-    def __init__(self, case: TestCase, llm: LLMClient) -> None:
-        self.llm = llm
+    def __init__(self, case: TestCase, llm_client: LLMClient) -> None:
+        self.llm_client = llm_client
         self.questions = 0
         self.finished = False
         facts = {"request": case.prompt, "answers": {d.question: d.answer for d in case.critical}}
@@ -32,7 +32,7 @@ class UserSimulator:
         if self.questions + count >= 5:
             answer = LIMIT_REPLY
         else:
-            answer = self.llm.complete(messages).text
+            answer = self.llm_client.complete(messages).text
         self.questions += count
         self.history = [*messages, {"role": "assistant", "content": answer}]
         return answer

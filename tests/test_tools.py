@@ -2,10 +2,11 @@ import json
 
 import pytest
 
-from agent import Agent, tools
+from agent import tools
+from agent.agent import Agent
 from agent.llm import FakeLLM
 from agent.tools import TOOL_LIMIT_REPLY, TOOL_REGISTRY
-from agent.types import LLMResponse
+from agent.types import LLMResponse, Usage
 from evals.cache import CachedLLM
 
 
@@ -21,7 +22,9 @@ def test_single_tool_call_sends_result_and_keeps_public_history(tmp_path) -> Non
     (tmp_path / "hello.txt").write_text("Привет!", encoding="utf-8")
     read = call("call_1", "read_file", path="hello.txt")
     reasoning = [{"type": "reasoning.encrypted", "data": "opaque"}]
-    llm = FakeLLM([LLMResponse("", tool_calls=[read], reasoning_details=reasoning), "Готово"])
+    llm = FakeLLM(
+        [LLMResponse("", Usage(), tool_calls=[read], reasoning_details=reasoning), "Готово"]
+    )
     agent = Agent(llm, "Промпт", [], tools=[TOOL_REGISTRY["read_file"]], workspace=tmp_path)
 
     assert agent.send("Прочитай") == "Готово"
@@ -38,9 +41,9 @@ def test_single_tool_call_sends_result_and_keeps_public_history(tmp_path) -> Non
     assert llm.calls[1].tools == llm.calls[0].tools
     assert [item["role"] for item in agent.history] == ["user", "assistant"]
     assert [(event.kind, event.name) for event in agent.trace] == [
-        ("llm", "fake"),
+        ("llm_client", "fake"),
         ("tool", "read_file"),
-        ("llm", "fake"),
+        ("llm_client", "fake"),
     ]
 
 
@@ -50,12 +53,14 @@ def test_agent_writes_runs_and_reads_in_the_workspace(tmp_path, monkeypatch) -> 
         [
             LLMResponse(
                 "",
+                Usage(),
                 tool_calls=[
                     call("1", "write_file", path="src/helper.py", content="answer = '42'\n"),
                 ],
             ),
             LLMResponse(
                 "",
+                Usage(),
                 tool_calls=[
                     call(
                         "2",
@@ -67,7 +72,7 @@ def test_agent_writes_runs_and_reads_in_the_workspace(tmp_path, monkeypatch) -> 
                     ),
                 ],
             ),
-            LLMResponse("", tool_calls=[call("3", "read_file", path="answer.txt")]),
+            LLMResponse("", Usage(), tool_calls=[call("3", "read_file", path="answer.txt")]),
             "Результат 42",
         ]
     )
@@ -84,12 +89,15 @@ def test_tool_limit_counts_individual_calls_and_stops_execution(tmp_path) -> Non
         [
             LLMResponse(
                 "",
+                Usage(),
                 tool_calls=[
                     call("1", "write_file", path="first.txt", content="1"),
                     call("2", "write_file", path="second.txt", content="2"),
                 ],
             ),
-            LLMResponse("", tool_calls=[call("3", "write_file", path="third.txt", content="3")]),
+            LLMResponse(
+                "", Usage(), tool_calls=[call("3", "write_file", path="third.txt", content="3")]
+            ),
         ]
     )
     agent = Agent(
@@ -123,17 +131,18 @@ def test_tool_limit_counts_individual_calls_and_stops_execution(tmp_path) -> Non
 def test_agent_forwards_tool_errors_to_model(tmp_path, name, arguments, error) -> None:
     request = call("broken", name)
     request["function"]["arguments"] = arguments
-    llm = FakeLLM([LLMResponse("", tool_calls=[request]), "Учту ошибку"])
+    llm = FakeLLM([LLMResponse("", Usage(), tool_calls=[request]), "Учту ошибку"])
     agent = Agent(llm, "Промпт", [], tools=[TOOL_REGISTRY["read_file"]], workspace=tmp_path)
 
     assert agent.send("Запрос") == "Учту ошибку"
     assert error in llm.calls[1].messages[-1]["content"]
+    assert agent.trace[1].status == "error"
     assert error in agent.trace[1].data["error"]
 
 
 def test_disabled_tools_receive_no_declarations_and_do_not_execute(tmp_path) -> None:
     llm = FakeLLM(
-        [LLMResponse("Текст", tool_calls=[call("1", "write_file", path="x", content="y")])]
+        [LLMResponse("Текст", Usage(), tool_calls=[call("1", "write_file", path="x", content="y")])]
     )
     agent = Agent(llm, "Промпт", [], workspace=tmp_path)
 
@@ -173,7 +182,7 @@ def test_cache_preserves_tool_protocol_and_keys_requests_by_tool_options(tmp_pat
     fake = FakeLLM(
         [
             "Без инструментов",
-            LLMResponse("", tool_calls=[request], reasoning_details=reasoning),
+            LLMResponse("", Usage(), tool_calls=[request], reasoning_details=reasoning),
             "Готово",
         ]
     )

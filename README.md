@@ -4,42 +4,42 @@
 
 ## Установка и проверки
 
-Нужен Python 3.11 или новее.
+Нужен Python 3.11 или новее. Если окружение `.venv` уже есть, пропустите первую команду.
 
 ```bash
-python -m venv .venv
+python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install -e '.[dev]'
+python -m pip install -e ".[dev]"
 python -m pytest
-ruff check .
+python -m ruff check .
 ```
 
-Автоматическим тестам хватает подменённых клиентов. Ключ OpenRouter для них не нужен.
-
-Проверку типов во всём проекте можно запустить отдельно.
-
-```bash
-python -m mypy agent skills evals tests
-```
+Автоматическим тестам ключ и доступ к OpenRouter не нужны.
 
 ## Ручной диалог
 
-Скопируйте образец в `.env` и заполните `OPENROUTER_API_KEY`. Затем экспортируйте переменную и запустите агент, подставив идентификатор модели OpenRouter вместо `provider/model`.
+Создайте `.env` из `.env.example`, если его ещё нет. Запишите свой ключ в строку `OPENROUTER_API_KEY=...`, затем загрузите переменную в текущий терминал.
 
 ```bash
-cp .env.example .env
-# Заполните OPENROUTER_API_KEY в .env перед запуском
+[ -f .env ] || cp .env.example .env
+# Впишите ключ в .env перед следующей командой.
 set -a
 source ./.env
 set +a
-agent --config bare --model provider/model --trace
-agent --config prompt_only --model provider/model --trace
-agent --config clarification --model provider/model --trace
 ```
 
-Можно также запустить `python -m agent`. Для выхода введите `/exit` или нажмите Ctrl+D. Флаг `--trace` показывает события, время и токены текущего хода. Кэш по умолчанию хранится в `evals/cache/`. Его можно отключить флагом `--no-cache`.
+Передайте идентификатор одной модели OpenRouter во все три команды, чтобы сравнить варианты на одинаковом запросе.
 
-Для варианта `clarification` нужна модель с поддержкой структурированных ответов по JSON Schema. Свой YAML можно передать как `--config путь/к/файлу.yaml`. Настройка инструментов описана в [документации агента](docs/orchestration.md#инструменты).
+```bash
+MODEL='nvidia/nemotron-3.5-super-vl:free'
+python -m agent --config bare --model "$MODEL" --trace --no-cache
+python -m agent --config prompt_only --model "$MODEL" --trace --no-cache
+python -m agent --config clarification --model "$MODEL" --trace --no-cache
+```
+
+После установки можно использовать команду `agent` вместо `python -m agent`. Для выхода из диалога введите `/exit` или нажмите Ctrl+D. Флаг `--trace` показывает события, время и токены текущего хода. По умолчанию ответы кэшируются в `evals/cache/`. Флаг `--no-cache` отключает чтение и запись, а `--cache-dir` меняет каталог.
+
+Для `clarification` нужна модель с поддержкой структурированных ответов по JSON Schema. Можно передать путь к своему YAML в `--config`. Параметры инструментов и рабочей папки описаны в [документации агента](docs/orchestration.md#инструменты).
 
 Документация в [docs/](docs/README.md), начинать с [docs/architecture.md](docs/architecture.md).
 

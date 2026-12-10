@@ -1,4 +1,4 @@
-"""Local tools and the bounded Chat Completions tool loop."""
+"""Локальные инструменты и цикл их выполнения с лимитом вызовов."""
 
 import json
 import os
@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from time import perf_counter
 
-from .types import Event, Message, ToolLLMClient
+from agent.types import Event, Message, ToolLLMClient, ToolOptions
 
 DEFAULT_MAX_TOOL_CALLS = 4
 PYTHON_TIMEOUT = 10
@@ -121,19 +121,32 @@ class ToolRunner:
         self.max_calls = max_calls
         self.definitions = [tool.definition() for tool in self.tools.values()]
 
-    def complete(self, llm: ToolLLMClient, messages: list[Message], trace: list[Event]) -> str:
+    def complete(
+        self, llm_client: ToolLLMClient, messages: list[Message], trace: list[Event]
+    ) -> str:
         remaining = self.max_calls
+        messages = messages.copy()
         while True:
-            response = llm.complete(
-                messages.copy(),
-                tools=self.definitions,
-                tool_choice="none" if remaining == 0 else None,
-            )
-            if not response.tool_calls:
+            options: ToolOptions = {"tools": self.definitions}
+            if remaining == 0:
+                options["tool_choice"] = "none"
+            response = llm_client.complete(messages.copy(), **options)
+            calls = response.tool_calls
+            if not calls:
                 return response.text
             if remaining == 0:
-                trace.append(Event(kind="tool", name="limit", data={"error": TOOL_LIMIT_REPLY}))
+                trace.append(
+                    Event(
+                        kind="tool", name="limit", status="error", data={"error": TOOL_LIMIT_REPLY}
+                    )
+                )
                 return TOOL_LIMIT_REPLY
+
+            call_ids = [call.get("id") for call in calls]
+            if any(not isinstance(call_id, str) or not call_id for call_id in call_ids):
+                raise ValueError("Модель вернула вызов инструмента без идентификатора")
+            if len(set(call_ids)) != len(call_ids):
+                raise ValueError("Модель вернула повторяющиеся идентификаторы вызовов инструментов")
 
             request = {
                 "role": "assistant",
@@ -143,7 +156,7 @@ class ToolRunner:
             if response.reasoning_details:
                 request["reasoning_details"] = response.reasoning_details
             messages.append(request)
-            for call in response.tool_calls:
+            for call in calls:
                 if remaining > 0:
                     result = self._run(call, trace)
                     remaining -= 1
@@ -151,30 +164,38 @@ class ToolRunner:
                     result = TOOL_LIMIT_REPLY
                     trace.append(
                         Event(
-                            kind="tool", name="limit", data={"error": result, "call_id": call["id"]}
+                            kind="tool",
+                            name="limit",
+                            status="error",
+                            data={"error": result, "call_id": call["id"]},
                         )
                     )
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
 
     def _run(self, call: dict, trace: list[Event]) -> str:
-        function = call["function"]
-        name = function["name"]
+        function = call.get("function")
+        name = function.get("name") if isinstance(function, dict) else None
         started = perf_counter()
         data = {"call_id": call["id"]}
+        event = Event(
+            kind="tool", name=name if isinstance(name, str) else "invalid_call", data=data
+        )
         try:
+            if call.get("type") != "function" or not isinstance(function, dict):
+                raise ValueError("Expected a function tool call")
+            if not isinstance(name, str) or not name:
+                raise ValueError("Expected a tool name")
             tool = self.tools.get(name)
             if tool is None:
                 raise ValueError(f"Unknown or disabled tool: {name}")
-            arguments = json.loads(function["arguments"])
+            arguments = json.loads(function.get("arguments", ""))
             if not isinstance(arguments, dict):
                 raise TypeError("Tool arguments must be a JSON object")
             return tool.run(self.workspace, **arguments)
         except Exception as exc:  # noqa: BLE001 - Report plugin failures to the model.
+            event.status = "error"
             data["error"] = str(exc)
             return f"Tool error: {exc}"
         finally:
-            trace.append(
-                Event(
-                    kind="tool", name=name, data=data, ms=round((perf_counter() - started) * 1000)
-                )
-            )
+            event.ms = round((perf_counter() - started) * 1000)
+            trace.append(event)

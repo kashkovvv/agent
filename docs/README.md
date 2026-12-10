@@ -19,10 +19,11 @@
 agent/                  агент, общие классы, LLM-клиенты, YAML, CLI и инструменты
   prompts/base.md       базовый системный промпт
 skills/
-  clarification/        текстовые правила и расчёт приоритета вопросов
+  clarification/        скил уточнений: код, текстовые правила, запросы к модели
 configs/                варианты агента: bare.yaml, prompt_only.yaml, clarification.yaml
 evals/
   cases/clarification/  тест-кейсы, по файлу на кейс
+  user_sim.py           симулятор пользователя
   judge.py              судья: разметка диалога и оценка кода
   metrics.py            подсчёт метрик
   cache.py              кэш ответов модели

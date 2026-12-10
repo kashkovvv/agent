@@ -80,13 +80,13 @@ def analyze(turn: Turn, request: str) -> Analysis:
             ),
         },
     ]
-    response = turn.llm.complete(messages, json_schema=SCHEMA)
+    response = turn.llm_client.complete(messages, json_schema=SCHEMA)
     try:
         return _parse(response.text)
     except ValueError as exc:
         messages.append({"role": "user", "content": f"Исправь ответ по схеме: {exc}"})
 
-    response = turn.llm.complete(messages, json_schema=SCHEMA)
+    response = turn.llm_client.complete(messages, json_schema=SCHEMA)
     try:
         return _parse(response.text)
     except ValueError as exc:

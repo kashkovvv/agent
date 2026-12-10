@@ -1,9 +1,9 @@
-"""Shared contracts for model clients, skills, and the dialogue."""
+"""Общие типы для клиентов языковых моделей и скилов агента."""
 
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import Literal, Protocol, TypedDict, Unpack
 
-Message = dict  # Chat Completions message, including optional tool call fields.
+Message = dict
 
 
 @dataclass
@@ -29,15 +29,18 @@ class LLMClient(Protocol):
     ) -> LLMResponse: ...
 
 
+class ToolOptions(TypedDict, total=False):
+    tools: list[dict] | None
+    tool_choice: str | None
+
+
 class ToolLLMClient(LLMClient, Protocol):
     def complete(
         self,
         messages: list[Message],
         json_schema: dict | None = None,
         temperature: float = 0.0,
-        *,
-        tools: list[dict] | None = None,
-        tool_choice: str | None = None,
+        **tool_options: Unpack[ToolOptions],
     ) -> LLMResponse: ...
 
 
@@ -48,16 +51,17 @@ class Event:
     data: dict = field(default_factory=dict)
     ms: int = 0
     usage: Usage | None = None
+    status: Literal["ok", "error"] = "ok"
 
 
 @dataclass
 class Turn:
     history: list[Message]
     user_text: str
-    llm: LLMClient
-    notes: list[str] = field(default_factory=list)
-    state: dict = field(default_factory=dict)
-    trace: list[Event] = field(default_factory=list)
+    llm_client: LLMClient
+    notes: list[str]
+    state: dict
+    trace: list[Event]
 
 
 @dataclass

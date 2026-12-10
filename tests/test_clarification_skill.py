@@ -32,7 +32,7 @@ def analysis(*details, summary="Задача", stop=False):
 
 def build(responses, **options):
     config = load_config("clarification")
-    config.skills[0][1].update(options)
+    config.skills[0].options.update(options)
     llm = FakeLLM(responses)
     return build_agent(config, llm), llm
 
@@ -49,7 +49,8 @@ def build(responses, **options):
 )
 def test_analysis_retries_once(invalid):
     llm = FakeLLM([invalid, analysis()])
-    result = analyze(Turn([], "Запрос", llm), "Запрос")
+    turn = Turn(history=[], user_text="Запрос", llm_client=llm, notes=[], state={}, trace=[])
+    result = analyze(turn, "Запрос")
     assert result.details == []
     assert [call.json_schema for call in llm.calls] == [SCHEMA, SCHEMA]
     assert len(llm.calls[1].messages) > len(llm.calls[0].messages)
@@ -59,7 +60,7 @@ def test_analysis_failure_is_reported_through_agent():
     agent, llm = build(["bad", "bad", CODE])
     assert agent.send("Запрос") == CODE
     assert len(llm.calls) == 3
-    assert any(e.kind == "error" and "two attempts" in e.data["error"] for e in agent.trace)
+    assert any(e.status == "error" and "two attempts" in e.data["error"] for e in agent.trace)
 
 
 @pytest.mark.parametrize("case", load_cases(), ids=lambda c: c.id)
@@ -89,7 +90,7 @@ def test_configured_dialogue_on_case(case):
         assert item["assumption"] in reply
     assert simulator.reply(reply) is None
     assert case.expected_questions.min <= simulator.questions <= case.expected_questions.max
-    assert not any(e.kind == "error" for e in agent.trace)
+    assert not any(e.status == "error" for e in agent.trace)
     assert case.prompt in llm.calls[-1].messages[1]["content"]
 
 
@@ -139,7 +140,7 @@ def test_summary_once_and_corrections(confirmation):
     assert agent.send("Python") == "Решение на Python\n\nВсё верно?"
     assert agent.send(confirmation) == CODE
     assert confirmation == llm.calls[-1].messages[-1]["content"]
-    assert not any(e.kind == "error" for e in agent.trace)
+    assert not any(e.status == "error" for e in agent.trace)
 
 
 def test_no_confirmation_for_clear_request_or_reuse_of_old_budget():

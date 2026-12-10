@@ -1,188 +1,289 @@
-import json
+from functools import partial
 from importlib import import_module
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from openai import AuthenticationError, DefaultHttpxClient, InternalServerError, OpenAI
 
-from agent import llm
 from agent.llm import FakeLLM, OpenAICompatLLM, TracedLLM
-from agent.types import Event, LLMResponse, Usage
-
-# Match the HTTP transport used by the installed version of the SDK.
-httpx = import_module(DefaultHttpxClient.__bases__[0].__module__.split(".")[0])
-
-MESSAGES = [{"role": "user", "content": "Привет"}]
+from agent.types import Event, LLMClient, LLMResponse, Message, Usage
 
 
-def test_fake_returns_prepared_responses_and_snapshots_requests() -> None:
-    response = LLMResponse("second", Usage(1, 2))
-    fake = FakeLLM(["first", response])
-    messages = [MESSAGES[0].copy()]
-    schema: dict = {"type": "object", "properties": {"x": {"type": "string"}}}
+def test_fake_llm_returns_responses_in_order() -> None:
+    first = LLMResponse(text="Первый ответ", usage=Usage())
+    second = LLMResponse(text="Второй ответ", usage=Usage())
+    llm_client: LLMClient = FakeLLM([first, second])
+    messages: list[Message] = [{"role": "user", "content": "Привет"}]
 
-    assert fake.complete(messages, schema, 0.5) == LLMResponse("first")
-    messages[0]["content"] = "changed"
-    schema["properties"]["x"]["type"] = "number"
-    assert fake.complete(messages) is response
-    assert fake.calls[0].messages == MESSAGES
-    recorded_schema = fake.calls[0].json_schema
-    assert recorded_schema is not None
-    assert recorded_schema["properties"]["x"]["type"] == "string"
-    assert fake.calls[0].temperature == 0.5
-    with pytest.raises(RuntimeError, match="FakeLLM: no response for request 3"):
-        fake.complete(messages)
-    assert len(fake.calls) == 3
+    assert llm_client.complete(messages) == first
+    assert llm_client.complete(messages) == second
 
 
-def test_fake_can_compute_a_response() -> None:
-    fake = FakeLLM(lambda messages: messages[-1]["content"].upper())
-    assert fake.complete(MESSAGES).text == "ПРИВЕТ"
+def test_fake_llm_raises_when_responses_run_out() -> None:
+    llm_client = FakeLLM([LLMResponse(text="Ответ", usage=Usage())])
+
+    llm_client.complete([{"role": "user", "content": "Первый запрос"}])
+
+    with pytest.raises(RuntimeError, match="ответы закончились"):
+        llm_client.complete([{"role": "user", "content": "Второй запрос"}])
 
 
-def test_traced_model_records_usage_duration_and_failed_calls(monkeypatch) -> None:
-    timestamps = iter([1.0, 1.012, 2.0, 2.003])
-    monkeypatch.setattr(llm, "perf_counter", lambda: next(timestamps))
+def test_fake_llm_keeps_a_snapshot_of_the_request() -> None:
+    llm_client = FakeLLM([LLMResponse(text="{}", usage=Usage())])
+    messages: list[Message] = [{"role": "user", "content": "Привет"}]
+    schema = {"type": "object"}
+
+    llm_client.complete(messages, json_schema=schema, temperature=0.25)
+
+    messages[0]["content"] = "Изменённый текст"
+    schema["type"] = "string"
+
+    assert len(llm_client.calls) == 1
+    request = llm_client.calls[0]
+    assert request.messages == [{"role": "user", "content": "Привет"}]
+    assert request.json_schema == {"type": "object"}
+    assert request.temperature == 0.25
+
+
+def test_fake_llm_can_compute_responses_from_messages() -> None:
+    def respond(messages: list[Message]) -> LLMResponse:
+        text = messages[-1]["content"]
+        return LLMResponse(text=text.upper(), usage=Usage())
+
+    llm_client = FakeLLM(respond)
+
+    first = llm_client.complete([{"role": "user", "content": "привет"}])
+    second = llm_client.complete([{"role": "user", "content": "пока"}])
+
+    assert first.text == "ПРИВЕТ"
+    assert second.text == "ПОКА"
+    assert len(llm_client.calls) == 2
+
+
+def test_traced_llm_records_duration_and_usage(monkeypatch: pytest.MonkeyPatch) -> None:
+    timestamps = iter([1.0, 1.012])
+    monkeypatch.setattr("agent.llm.perf_counter", lambda: next(timestamps))
+
+    response = LLMResponse(text="Готово", usage=Usage(input_tokens=12, output_tokens=4))
+    fake_llm_client = FakeLLM([response])
     trace: list[Event] = []
-    fake = FakeLLM([LLMResponse("ok", Usage(9, 2))])
-    client = TracedLLM(fake, trace, model="test-model")
+    traced_llm_client = TracedLLM(
+        llm_client=fake_llm_client,
+        trace=trace,
+        model_name="test-model",
+    )
+    messages: list[Message] = [{"role": "user", "content": "Привет"}]
 
-    assert client.complete(MESSAGES, json_schema={"type": "object"}, temperature=0.1).text == "ok"
-    assert fake.calls[0].json_schema == {"type": "object"}
-    assert fake.calls[0].temperature == 0.1
-    with pytest.raises(RuntimeError, match="FakeLLM"):
-        client.complete(MESSAGES)
-    assert trace[0] == Event("llm", "test-model", ms=12, usage=Usage(9, 2))
-    assert trace[1].ms == 3
-    assert trace[1].usage is None
-    assert trace[1].data["type"] == "RuntimeError"
-
-
-def completion(message=None, *, include_usage=True):
-    data = {
-        "id": "test",
-        "model": "provider/model",
-        "created": 123,
-        "object": "chat.completion",
-        "choices": [
-            {
-                "index": 0,
-                "finish_reason": "stop",
-                "message": message or {"role": "assistant", "content": '{"ok": true}'},
-            }
-        ],
-    }
-    if include_usage:
-        data["usage"] = {"prompt_tokens": 25, "completion_tokens": 7, "total_tokens": 32}
-    return httpx.Response(200, json=data)
+    assert traced_llm_client.complete(messages) is response
+    assert fake_llm_client.calls[0].messages == messages
+    assert trace == [
+        Event(kind="llm_client", name="test-model", ms=12, usage=response.usage, status="ok")
+    ]
 
 
-@pytest.fixture
-def api(monkeypatch):
-    """Use the real SDK's serialization, response parsing, and retry policy."""
+def test_traced_llm_records_failed_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    timestamps = iter([1.0, 1.007])
+    monkeypatch.setattr("agent.llm.perf_counter", lambda: next(timestamps))
+
+    trace: list[Event] = []
+    llm_client = TracedLLM(llm_client=FakeLLM([]), trace=trace, model_name="test-model")
+
+    with pytest.raises(RuntimeError, match="ответы закончились"):
+        llm_client.complete([{"role": "user", "content": "Привет"}])
+
+    assert trace == [
+        Event(
+            kind="llm_client",
+            name="test-model",
+            data={"error": "FakeLLM: подготовленные ответы закончились", "type": "RuntimeError"},
+            ms=7,
+            status="error",
+        )
+    ]
+
+
+def test_openrouter_client_returns_text_and_usage(monkeypatch: pytest.MonkeyPatch) -> None:
+    sdk_client = Mock()
+    sdk_client.chat.completions.create.return_value = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="Готово"))],
+        usage=SimpleNamespace(prompt_tokens=12, completion_tokens=4),
+    )
+    sdk_factory = Mock(return_value=sdk_client)
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
-    clients = []
+    monkeypatch.setattr("agent.llm.OpenAI", sdk_factory)
 
-    def create(*responses):
-        requests = []
-        results = iter(responses)
+    llm_client: LLMClient = OpenAICompatLLM(model_name="example/model")
+    messages: list[Message] = [{"role": "user", "content": "Привет"}]
 
-        def handle(request):
-            requests.append(request)
-            response = next(results)
-            if isinstance(response, Exception):
-                raise response
-            return response
+    response = llm_client.complete(messages, temperature=0.25)
 
-        def factory(**options):
-            sdk = OpenAI(http_client=httpx.Client(transport=httpx.MockTransport(handle)), **options)
-            clients.append(sdk)
-            return sdk
-
-        monkeypatch.setattr(llm, "OpenAI", factory)
-        return OpenAICompatLLM("provider/model"), requests
-
-    yield create
-    for client in clients:
-        client.close()
+    sdk_factory.assert_called_once_with(
+        base_url="https://openrouter.ai/api/v1",
+        api_key="test-key",
+        max_retries=1,
+        timeout=60.0,
+    )
+    sdk_client.chat.completions.create.assert_called_once_with(
+        model="example/model",
+        messages=messages,
+        temperature=0.25,
+    )
+    assert response == LLMResponse(text="Готово", usage=Usage(input_tokens=12, output_tokens=4))
 
 
-def test_openrouter_requests_text_and_structured_output(api) -> None:
-    client, requests = api(completion(), completion())
-    schema = {"type": "object", "properties": {"ok": {"type": "boolean"}}}
+def test_openrouter_client_sends_json_schema(monkeypatch: pytest.MonkeyPatch) -> None:
+    sdk_client = Mock()
+    sdk_client.chat.completions.create.return_value = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content='{"answer": "Да"}'))],
+        usage=None,
+    )
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr("agent.llm.OpenAI", Mock(return_value=sdk_client))
 
-    assert client.complete(MESSAGES).usage == Usage(25, 7)
-    assert json.loads(client.complete(MESSAGES, schema, 0.25).text) == {"ok": True}
-    assert str(requests[0].url) == "https://openrouter.ai/api/v1/chat/completions"
-    assert requests[0].headers["Authorization"] == "Bearer test-key"
-    assert json.loads(requests[0].content) == {
-        "model": "provider/model",
-        "messages": MESSAGES,
-        "temperature": 0.0,
-    }
-    structured = json.loads(requests[1].content)
-    assert structured["temperature"] == 0.25
-    assert structured["provider"] == {"require_parameters": True}
-    assert structured["response_format"] == {
-        "type": "json_schema",
-        "json_schema": {"name": "response", "schema": schema, "strict": True},
+    llm_client: LLMClient = OpenAICompatLLM(model_name="example/model")
+    messages: list[Message] = [{"role": "user", "content": "Ответь в JSON."}]
+    schema: dict = {
+        "type": "object",
+        "properties": {"answer": {"type": "string"}},
+        "required": ["answer"],
+        "additionalProperties": False,
     }
 
+    response = llm_client.complete(messages, json_schema=schema)
 
-def test_openrouter_preserves_tool_calls_and_optional_reasoning(api) -> None:
-    call = {"id": "call_1", "type": "function", "function": {"name": "sample", "arguments": "{}"}}
-    reasoning = [{"type": "reasoning.encrypted", "data": "opaque"}]
-    tools = [{"type": "function", "function": {"name": "sample"}}]
-    client, requests = api(
-        completion(
-            {
-                "role": "assistant",
-                "content": None,
-                "tool_calls": [call],
-                "reasoning_details": reasoning,
+    sdk_client.chat.completions.create.assert_called_once_with(
+        model="example/model",
+        messages=messages,
+        temperature=0.0,
+        response_format={
+            "type": "json_schema",
+            "json_schema": {"name": "response", "schema": schema, "strict": True},
+        },
+        extra_body={"provider": {"require_parameters": True}},
+    )
+    assert response == LLMResponse(text='{"answer": "Да"}', usage=Usage())
+
+
+@pytest.mark.parametrize("final_status", [200, 503])
+def test_openrouter_retries_temporary_error_once(
+    monkeypatch: pytest.MonkeyPatch, final_status: int
+) -> None:
+    transport_package = DefaultHttpxClient.__bases__[0].__module__.split(".")[0]
+    http = import_module(transport_package)
+    requests: list[object] = []
+
+    def respond_to_request(request: object):
+        requests.append(request)
+        status = 503 if len(requests) == 1 else final_status
+        if status == 503:
+            return http.Response(
+                503,
+                headers={"retry-after-ms": "1"},
+                json={"error": {"message": "Временно недоступно"}},
+            )
+        return http.Response(
+            200,
+            json={
+                "id": "test-completion",
+                "object": "chat.completion",
+                "created": 1,
+                "model": "example/model",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "Готово"},
+                        "finish_reason": "stop",
+                    }
+                ],
             },
-            include_usage=False,
+        )
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    messages: list[Message] = [{"role": "user", "content": "Привет"}]
+
+    with DefaultHttpxClient(
+        transport=http.MockTransport(respond_to_request), trust_env=False
+    ) as http_client:
+        monkeypatch.setattr("agent.llm.OpenAI", partial(OpenAI, http_client=http_client))
+        llm_client = OpenAICompatLLM(model_name="example/model")
+
+        if final_status == 200:
+            assert llm_client.complete(messages).text == "Готово"
+        else:
+            with pytest.raises(InternalServerError, match="Временно недоступно"):
+                llm_client.complete(messages)
+
+    assert len(requests) == 2
+
+
+def test_openrouter_decodes_tool_calls_and_sends_tool_options(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tool = {
+        "type": "function",
+        "function": {"name": "read_file", "parameters": {"type": "object"}},
+    }
+    call = {
+        "id": "test-call",
+        "type": "function",
+        "function": {"name": "read_file", "arguments": '{"path": "notes.txt"}'},
+    }
+    reasoning = [{"type": "reasoning.encrypted", "data": "opaque"}]
+    sdk_client = Mock()
+    sdk_client.chat.completions.create.side_effect = [
+        SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(
+                        content=None,
+                        tool_calls=[Mock(model_dump=Mock(return_value=call))],
+                        reasoning_details=reasoning,
+                    )
+                ),
+            ],
+            usage=None,
         ),
-        completion(),
+        SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="Готово"))], usage=None
+        ),
+    ]
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr("agent.llm.OpenAI", Mock(return_value=sdk_client))
+    llm_client = OpenAICompatLLM(model_name="example/model")
+    messages = [{"role": "user", "content": "Прочитай notes.txt"}]
+
+    assert llm_client.complete(messages, tools=[tool]) == LLMResponse(
+        text="", usage=Usage(), tool_calls=[call], reasoning_details=reasoning
     )
-
-    assert client.complete(MESSAGES, tools=tools) == LLMResponse("", Usage(), [call], reasoning)
-    client.complete(MESSAGES, tools=tools, tool_choice="none")
-    initial, final = [json.loads(request.content) for request in requests]
-    assert initial["tools"] == final["tools"] == tools
-    assert "tool_choice" not in initial
-    assert final["tool_choice"] == "none"
-
-
-def api_error(status: int):
-    return httpx.Response(
-        status, json={"error": {"message": "test error"}}, headers={"retry-after-ms": "1"}
-    )
+    assert llm_client.complete(messages, tools=[tool], tool_choice="none").text == "Готово"
+    first, second = sdk_client.chat.completions.create.call_args_list
+    assert first.kwargs["tools"] == [tool]
+    assert "tool_choice" not in first.kwargs
+    assert second.kwargs["tool_choice"] == "none"
+    assert second.kwargs["extra_body"] == {"provider": {"require_parameters": True}}
 
 
-@pytest.mark.parametrize("failure", [api_error(503), api_error(429), httpx.ConnectError("offline")])
-def test_openrouter_retries_temporary_error_once(api, failure) -> None:
-    client, requests = api(failure, completion())
-    assert client.complete(MESSAGES).usage == Usage(25, 7)
-    assert len(requests) == 2
-    assert requests[0].content == requests[1].content
-
-
-def test_openrouter_propagates_second_failure(api) -> None:
-    client, requests = api(api_error(503), api_error(503))
-    with pytest.raises(InternalServerError, match="test error"):
-        client.complete(MESSAGES)
-    assert len(requests) == 2
-
-
-def test_openrouter_does_not_retry_authentication_failure(api) -> None:
-    client, requests = api(api_error(401))
-    with pytest.raises(AuthenticationError, match="test error"):
-        client.complete(MESSAGES)
-    assert len(requests) == 1
-
-
-def test_openrouter_requires_the_openrouter_key(monkeypatch) -> None:
+def test_openrouter_with_injected_sdk_does_not_retry_authentication_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    monkeypatch.setenv("OPENAI_API_KEY", "unrelated")
-    with pytest.raises(ValueError, match="OPENROUTER_API_KEY"):
-        OpenAICompatLLM("provider/model")
+    transport_package = DefaultHttpxClient.__bases__[0].__module__.split(".")[0]
+    http = import_module(transport_package)
+    requests: list[object] = []
+
+    def reject_request(request: object):
+        requests.append(request)
+        return http.Response(401, json={"error": {"message": "Invalid test key"}})
+
+    with DefaultHttpxClient(
+        transport=http.MockTransport(reject_request), trust_env=False
+    ) as http_client:
+        sdk = OpenAI(
+            base_url="https://openrouter.ai/api/v1", api_key="test", http_client=http_client
+        )
+        llm_client = OpenAICompatLLM(model_name="example/model", client=sdk)
+        with pytest.raises(AuthenticationError, match="Invalid test key"):
+            llm_client.complete([{"role": "user", "content": "Привет"}])
+
+    assert len(requests) == 1

@@ -1,7 +1,7 @@
-"""Load YAML agent variants and resolve their skills and tools."""
+"""Загрузка конфигурации агента и системного промпта"""
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from importlib import import_module
 from pathlib import Path
 
@@ -14,113 +14,153 @@ from agent.types import LLMClient, Skill
 CONFIG_DIR = Path(__file__).resolve().parents[1] / "configs"
 
 
-def _clarification_skill(**options) -> Skill:
+class ConfigError(ValueError):
+    """Некорректное содержимое конфигурации агента."""
+
+
+def _create_clarification_skill(**options) -> Skill:
     module_name = "skills.clarification.skill"
-    missing_skill = f"Skill 'clarification' requires {module_name}.ClarificationSkill"
+    missing_class_message = (
+        f"Для конфига clarification нужен класс {module_name}.ClarificationSkill"
+    )
+
     try:
         module = import_module(module_name)
     except ModuleNotFoundError as exc:
         if exc.name != module_name:
             raise
-        raise ValueError(missing_skill) from exc
+        raise ConfigError(missing_class_message) from exc
+
     skill_class = getattr(module, "ClarificationSkill", None)
     if skill_class is None:
-        raise ValueError(missing_skill)
+        raise ConfigError(missing_class_message)
+
     return skill_class(**options)
 
 
-SKILL_REGISTRY: dict[str, Callable[..., Skill]] = {"clarification": _clarification_skill}
+SKILL_REGISTRY: dict[str, Callable[..., Skill]] = {
+    "clarification": _create_clarification_skill,
+}
+
+
+@dataclass
+class SkillConfig:
+    name: str
+    options: dict
 
 
 @dataclass
 class AgentConfig:
     name: str
     system_prompt: str
-    skills: list[tuple[str, dict]]
-    tools: list[str]
-    max_tool_calls: int
+    skills: list[SkillConfig] = field(default_factory=list)
+    tools: list[str] = field(default_factory=list)
+    max_tool_calls: int = DEFAULT_MAX_TOOL_CALLS
 
 
-def _string_list(config: dict, key: str) -> list[str]:
-    values = config.get(key, [])
-    if not isinstance(values, list) or not all(isinstance(item, str) and item for item in values):
-        raise ValueError(f"{key} must be a list of non-empty strings")
-    return values
-
-
-def _skill_options(config: dict) -> list[tuple[str, dict]]:
-    entries = config.get("skills", [])
-    if not isinstance(entries, list):
-        raise TypeError("skills must be a list of mappings with name and optional options")
-    skills = []
-    for entry in entries:
-        if not isinstance(entry, dict) or set(entry) - {"name", "options"}:
-            raise ValueError("Each skill must have a name and optional options")
-        name, options = entry.get("name"), entry.get("options", {})
-        if not isinstance(name, str) or not name:
-            raise ValueError("Skill name must be a non-empty string")
-        if not isinstance(options, dict) or not all(isinstance(key, str) for key in options):
-            raise ValueError(f"Options for skill {name!r} must be a mapping with string keys")
-        skills.append((name, options))
-    return skills
-
-
-def load_config(config: str | Path) -> AgentConfig:
-    path = Path(config)
-    if not path.is_file() and str(path) == path.name and not path.suffix:
-        path = CONFIG_DIR / f"{path.name}.yaml"
-
+def load_config(path: str | Path) -> AgentConfig:
+    config_path = Path(path)
+    if str(path) == config_path.name and not config_path.suffix and not config_path.is_file():
+        config_path = CONFIG_DIR / f"{config_path.name}.yaml"
+    config_text = config_path.read_text(encoding="utf-8")
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError) as exc:
-        raise ValueError(f"Cannot load config {path}: {exc}") from exc
-    if not isinstance(data, dict):
-        raise TypeError(f"Config {path} must be a YAML mapping")
-    if "model" in data:
-        raise ValueError("Choose the model at launch with --model, outside the YAML config")
+        config_data = yaml.safe_load(config_text)
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"Некорректный YAML в {config_path}: {exc}") from exc
 
-    name, prompt = data.get("name"), data.get("system_prompt")
-    if not isinstance(name, str) or not name or not isinstance(prompt, str) or not prompt:
-        raise ValueError(f"Config {path} requires non-empty name and system_prompt strings")
-    prompt_files = [prompt, *_string_list(data, "prompt_additions")]
-    try:
-        system_prompt = "\n\n".join(
-            (path.parent / filename).read_text(encoding="utf-8").strip()
-            for filename in prompt_files
-        )
-    except OSError as exc:
-        raise ValueError(f"Cannot read prompt for config {path}: {exc}") from exc
+    if not isinstance(config_data, dict):
+        raise ConfigError(f"В файле {config_path} ожидается YAML-словарь")
+    if "model" in config_data:
+        raise ConfigError(f"Укажи модель при запуске через --model. Конфиг: {config_path}")
 
-    max_calls = data.get("max_tool_calls", DEFAULT_MAX_TOOL_CALLS)
-    if type(max_calls) is not int or max_calls < 1:
-        raise ValueError("max_tool_calls must be a positive integer")
+    name = config_data.get("name")
+    prompt_file = config_data.get("system_prompt")
+
+    if not isinstance(name, str) or not name.strip():
+        raise ConfigError(f"Поле name в {config_path} должно быть непустой строкой")
+    if not isinstance(prompt_file, str) or not prompt_file.strip():
+        raise ConfigError(f"Поле system_prompt в {config_path} должно быть непустой строкой")
+
+    prompt_additions = config_data.get("prompt_additions", [])
+    if not isinstance(prompt_additions, list) or not all(
+        isinstance(file_name, str) and file_name.strip() for file_name in prompt_additions
+    ):
+        raise ConfigError(f"Поле prompt_additions в {config_path} должно быть списком путей")
+
+    skills = _load_skills(config_data, config_path)
+    tools = config_data.get("tools", [])
+    if not isinstance(tools, list) or not all(isinstance(tool, str) and tool for tool in tools):
+        raise ConfigError(f"Поле tools в {config_path} должно быть списком имён инструментов")
+    if len(set(tools)) != len(tools):
+        raise ConfigError(f"В tools в {config_path} имена инструментов должны быть уникальными")
+    max_tool_calls = config_data.get("max_tool_calls", DEFAULT_MAX_TOOL_CALLS)
+    if type(max_tool_calls) is not int or max_tool_calls < 1:
+        raise ConfigError(f"Поле max_tool_calls в {config_path} должно быть положительным целым")
+    prompt_files = [prompt_file, *prompt_additions]
+    system_prompt = "\n\n".join(
+        (config_path.parent / file_name).read_text(encoding="utf-8").strip()
+        for file_name in prompt_files
+    )
+
     return AgentConfig(
-        name, system_prompt, _skill_options(data), _string_list(data, "tools"), max_calls
+        name=name,
+        system_prompt=system_prompt,
+        skills=skills,
+        tools=tools,
+        max_tool_calls=max_tool_calls,
     )
 
 
+def _load_skills(config_data: dict, config_path: Path) -> list[SkillConfig]:
+    entries = config_data.get("skills", [])
+    if not isinstance(entries, list):
+        raise ConfigError(f"Поле skills в {config_path} должно быть списком")
+
+    skills: list[SkillConfig] = []
+    for entry in entries:
+        if not isinstance(entry, dict) or set(entry) - {"name", "options"}:
+            raise ConfigError(f"У элемента skills в {config_path} допустимы только name и options")
+
+        name = entry.get("name")
+        options = entry.get("options", {})
+
+        if not isinstance(name, str) or not name.strip():
+            raise ConfigError(f"Имя скила в {config_path} должно быть непустой строкой")
+        if not isinstance(options, dict) or not all(isinstance(key, str) for key in options):
+            raise ConfigError(
+                f"Настройки скила {name!r} в {config_path} должны быть словарём со строковыми ключами"
+            )
+
+        skills.append(SkillConfig(name=name, options=options))
+
+    return skills
+
+
 def build_agent(
-    config: AgentConfig | str | Path,
-    llm: LLMClient,
-    *,
-    workspace: str | Path = ".",
+    config: AgentConfig | str | Path, llm_client: LLMClient, *, workspace: str | Path = "."
 ) -> Agent:
     if not isinstance(config, AgentConfig):
         config = load_config(config)
-    skills = []
-    for name, options in config.skills:
-        if name not in SKILL_REGISTRY:
-            raise ValueError(f"Unknown skill {name!r} in config {config.name!r}")
-        skills.append(SKILL_REGISTRY[name](**options))
+    skills: list[Skill] = []
+
+    for skill_config in config.skills:
+        skill_factory = SKILL_REGISTRY.get(skill_config.name)
+        if skill_factory is None:
+            raise ConfigError(f"Неизвестный скил {skill_config.name!r} в конфиге {config.name!r}")
+
+        skills.append(skill_factory(**skill_config.options))
+
     tools = []
     for name in config.tools:
-        if name not in TOOL_REGISTRY:
-            raise ValueError(f"Unknown tool {name!r} in config {config.name!r}")
-        tools.append(TOOL_REGISTRY[name])
+        tool = TOOL_REGISTRY.get(name)
+        if tool is None:
+            raise ConfigError(f"Неизвестный инструмент {name!r} в конфиге {config.name!r}")
+        tools.append(tool)
+
     return Agent(
-        llm,
-        config.system_prompt,
-        skills,
+        llm_client=llm_client,
+        system_prompt=config.system_prompt,
+        skills=skills,
         tools=tools,
         workspace=workspace,
         max_tool_calls=config.max_tool_calls,

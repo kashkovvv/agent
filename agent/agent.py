@@ -1,4 +1,4 @@
-"""Run one dialogue and apply the configured skill hooks."""
+"""Ведение одного диалога, его истории и трассы вызовов модели."""
 
 from collections.abc import Sequence
 from pathlib import Path
@@ -12,86 +12,99 @@ from agent.types import AgentProtocol, Continue, Event, LLMClient, Message, Repl
 class Agent(AgentProtocol):
     def __init__(
         self,
-        llm: LLMClient,
+        llm_client: LLMClient,
         system_prompt: str,
-        skills: Sequence[Skill],
+        skills: Sequence[Skill] = (),
         *,
-        tools: list[Tool] | None = None,
+        tools: Sequence[Tool] | None = None,
         workspace: str | Path = ".",
         max_tool_calls: int = DEFAULT_MAX_TOOL_CALLS,
     ) -> None:
         self.history: list[Message] = []
         self.trace: list[Event] = []
-        self.llm = TracedLLM(llm, self.trace)
         self.system_prompt = system_prompt
         self.skills = tuple(skills)
-        self._states: list[dict] = [{} for _ in self.skills]
-        self._tools = ToolRunner(tools, Path(workspace), max_tool_calls) if tools else None
+        self._skills_states: list[dict] = [{} for _ in self.skills]
+        self._tool_runner = ToolRunner(tools, Path(workspace), max_tool_calls) if tools else None
+
+        self._llm_client = TracedLLM(llm_client=llm_client, trace=self.trace)
 
     def send(self, text: str) -> str:
         self.history.append({"role": "user", "content": text})
+
         notes: list[str] = []
-        turns = [
-            Turn(self.history, text, self.llm, notes, state, self.trace) for state in self._states
-        ]
-        for skill, turn in zip(self.skills, turns):
-            decision = self._before(skill, turn)
+        skill_turns: list[tuple[Skill, Turn]] = []
+        for skill, skill_state in zip(self.skills, self._skills_states, strict=True):
+            turn = Turn(
+                history=self.history,
+                user_text=text,
+                llm_client=self._llm_client,
+                notes=notes,
+                state=skill_state,
+                trace=self.trace,
+            )
+            skill_turns.append((skill, turn))
+            decision = self._run_before(skill, turn)
+
             if isinstance(decision, Reply):
-                return self._reply(decision.text)
+                self.history.append({"role": "assistant", "content": decision.text})
+                return decision.text
 
-        prompt = "\n\n".join([self.system_prompt, *notes])
-        messages = [{"role": "system", "content": prompt}, *self.history]
-        if self._tools is None:
-            reply = self.llm.complete(messages).text
+        turn_system_prompt = "\n\n".join([self.system_prompt, *notes])
+        messages: list[Message] = [
+            {"role": "system", "content": turn_system_prompt},
+            *self.history,
+        ]
+        if self._tool_runner is None:
+            reply = self._llm_client.complete(messages).text
         else:
-            reply = self._tools.complete(self.llm, messages, self.trace)
-        for skill, turn in zip(self.skills, turns):
-            reply = self._after(skill, turn, reply)
-        return self._reply(reply)
+            reply = self._tool_runner.complete(self._llm_client, messages, self.trace)
 
-    def _reply(self, reply: str) -> str:
+        for skill, turn in skill_turns:
+            reply = self._run_after(skill, turn, reply)
+
         self.history.append({"role": "assistant", "content": reply})
         return reply
 
-    def _before(self, skill: Skill, turn: Turn) -> Reply | Continue:
-        notes = turn.notes.copy()
+    def _run_before(self, skill: Skill, turn: Turn) -> Reply | Continue:
+        notes_before = turn.notes.copy()
+        event = Event(kind="skill", name=skill.name, data={"hook": "before"})
         started = perf_counter()
         try:
-            result = skill.before(turn)
-            if isinstance(result, Reply):
-                if not isinstance(result.text, str):
+            decision = skill.before(turn)
+            if isinstance(decision, Reply):
+                if not isinstance(decision.text, str):
                     raise TypeError("Reply.text must be a string")
-                data = {**result.data, "hook": "before", "decision": "reply"}
-            elif isinstance(result, Continue):
-                data = {"hook": "before", "decision": "continue"}
+                event.data = {**decision.data, "hook": "before", "decision": "reply"}
+            elif isinstance(decision, Continue):
+                event.data["decision"] = "continue"
             else:
                 raise TypeError("before must return Reply or Continue")
-        except Exception as exc:  # noqa: BLE001 - Isolate failures in skill hooks.
-            turn.notes[:] = notes
-            self._skill_error(skill, "before", started, exc)
+            return decision
+        except Exception as exc:  # noqa: BLE001 - Continue after a skill failure.
+            turn.notes[:] = notes_before
+            event.status = "error"
+            event.data["error"] = str(exc)
+            event.data["type"] = type(exc).__name__
             return Continue()
-        self.trace.append(
-            Event("skill", skill.name, data, round((perf_counter() - started) * 1000))
-        )
-        return result
+        finally:
+            event.ms = round((perf_counter() - started) * 1000)
+            self.trace.append(event)
 
-    def _after(self, skill: Skill, turn: Turn, reply: str) -> str:
+    def _run_after(self, skill: Skill, turn: Turn, reply: str) -> str:
+        event = Event(kind="skill", name=skill.name, data={"hook": "after"})
         started = perf_counter()
         try:
-            updated = skill.after(turn, reply)
-            if not isinstance(updated, str):
+            updated_reply = skill.after(turn, reply)
+            if not isinstance(updated_reply, str):
                 raise TypeError("after must return a string")
-        except Exception as exc:  # noqa: BLE001 - Preserve the reply when a skill fails.
-            self._skill_error(skill, "after", started, exc)
+            event.data["changed"] = updated_reply != reply
+            return updated_reply
+        except Exception as exc:  # noqa: BLE001 - Keep the last successful reply.
+            event.status = "error"
+            event.data["error"] = str(exc)
+            event.data["type"] = type(exc).__name__
             return reply
-        data = {"hook": "after", "changed": updated != reply}
-        self.trace.append(
-            Event("skill", skill.name, data, round((perf_counter() - started) * 1000))
-        )
-        return updated
-
-    def _skill_error(self, skill: Skill, hook: str, started: float, exc: Exception) -> None:
-        data = {"hook": hook, "error": str(exc), "type": type(exc).__name__}
-        self.trace.append(
-            Event("error", skill.name, data, round((perf_counter() - started) * 1000))
-        )
+        finally:
+            event.ms = round((perf_counter() - started) * 1000)
+            self.trace.append(event)

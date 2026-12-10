@@ -1,132 +1,181 @@
 import json
+from typing import cast
 
 from agent import Agent
 from agent.llm import FakeLLM
-from agent.types import Continue, LLMResponse, Reply, Skill, Turn, Usage
+from agent.types import AgentProtocol, Continue, LLMResponse, Message, Reply, Skill, Turn, Usage
 from evals.case_loader import load_cases
 from evals.judge import evaluate_dialogue
 
 
-def test_agent_keeps_dialogue_and_trace_across_turns() -> None:
-    llm = FakeLLM([LLMResponse("Первый ответ", Usage(12, 4)), "Второй ответ"])
-    agent = Agent(llm, "Промпт", [])
+def test_agent_keeps_history_across_turns() -> None:
+    fake_llm_client = FakeLLM(
+        [
+            LLMResponse(text="Первый ответ", usage=Usage(10, 4)),
+            LLMResponse(text="Второй ответ", usage=Usage(15, 5)),
+        ]
+    )
+    agent = Agent(llm_client=fake_llm_client, system_prompt="Отвечай кратко.")
 
     assert agent.send("Первый запрос") == "Первый ответ"
-    assert agent.send("Второй запрос") == "Второй ответ"
-    user, assistant, following_user, _ = agent.history
-    assert user == {"role": "user", "content": "Первый запрос"}
-    assert assistant == {"role": "assistant", "content": "Первый ответ"}
-    assert llm.calls[0].messages == [{"role": "system", "content": "Промпт"}, user]
-    assert llm.calls[1].messages == [
-        {"role": "system", "content": "Промпт"},
-        user,
-        assistant,
-        following_user,
-    ]
-    assert [(event.kind, event.usage) for event in agent.trace] == [
-        ("llm", Usage(12, 4)),
-        ("llm", Usage()),
+    assert agent.send("Сделай наоборот") == "Второй ответ"
+
+    system: Message = {"role": "system", "content": "Отвечай кратко."}
+    expected_history: list[Message] = [
+        {"role": "user", "content": "Первый запрос"},
+        {"role": "assistant", "content": "Первый ответ"},
+        {"role": "user", "content": "Сделай наоборот"},
+        {"role": "assistant", "content": "Второй ответ"},
     ]
 
+    assert agent.history == expected_history
+    assert fake_llm_client.calls[0].messages == [system, expected_history[0]]
+    assert fake_llm_client.calls[1].messages == [system, *expected_history[:3]]
+    assert [event.usage for event in agent.trace] == [Usage(10, 4), Usage(15, 5)]
 
-def test_skill_can_ask_using_traced_llm_and_stop_the_turn() -> None:
-    class Clarifier(Skill):
-        name = "clarifier"
 
-        def before(self, turn: Turn) -> Reply | Continue:
-            if turn.state.get("asked"):
-                return Continue()
-            schema = {"type": "object"}
-            result = turn.llm.complete(turn.history, json_schema=schema)
-            turn.state["asked"] = True
-            return Reply(json.loads(result.text)["question"], {"questions": 1})
+def test_skill_can_reply_before_the_main_model_call() -> None:
+    class AskLanguageSkill(Skill):
+        name = "ask_language"
 
-        def after(self, turn: Turn, reply: str) -> str:
-            return f"{reply}!"
+        def before(self, turn: Turn) -> Reply:
+            assert turn.user_text == "Напиши функцию для сортировки записей"
+            return Reply(text="На каком языке писать?", data={"reason": "language"})
 
-    class Observer(Skill):
-        name = "observer"
+    fake_llm_client = FakeLLM([])
+    agent = Agent(
+        llm_client=fake_llm_client,
+        system_prompt="Помогай писать код.",
+        skills=[Skill(), AskLanguageSkill()],
+    )
 
-    llm = FakeLLM([LLMResponse('{"question":"На каком языке?"}', Usage(3, 5)), "Готово"])
-    agent = Agent(llm, "Промпт", [Clarifier(), Observer()])
-
-    assert agent.send("Напиши функцию") == "На каком языке?"
-    assert len(llm.calls) == 1
-    assert llm.calls[0].json_schema == {"type": "object"}
-    assert [(event.kind, event.name) for event in agent.trace] == [
-        ("llm", "fake"),
-        ("skill", "clarifier"),
+    assert agent.send("Напиши функцию для сортировки записей") == "На каком языке писать?"
+    assert agent.history == [
+        {"role": "user", "content": "Напиши функцию для сортировки записей"},
+        {"role": "assistant", "content": "На каком языке писать?"},
     ]
-    assert agent.trace[0].usage == Usage(3, 5)
-    assert agent.trace[1].data == {"hook": "before", "decision": "reply", "questions": 1}
-    assert agent.send("Python") == "Готово!"
-    assert llm.calls[1].messages[2] == {"role": "assistant", "content": "На каком языке?"}
-    assert [event.name for event in agent.trace if event.data.get("hook") == "after"] == [
-        "clarifier",
-        "observer",
+    assert fake_llm_client.calls == []
+    assert [(event.kind, event.name, event.status) for event in agent.trace] == [
+        ("skill", "base", "ok"),
+        ("skill", "ask_language", "ok"),
+    ]
+    assert [event.data for event in agent.trace] == [
+        {"hook": "before", "decision": "continue"},
+        {"hook": "before", "decision": "reply", "reason": "language"},
     ]
 
 
-def test_skill_notes_are_per_turn_and_state_is_per_skill_and_agent() -> None:
-    class CountingSkill(Skill):
-        # Both instances intentionally have the same registered name.
-        name = "counter"
-
+def test_skill_state_persists_and_notes_are_rebuilt_each_turn() -> None:
+    class RememberLanguageSkill(Skill):
         def before(self, turn: Turn) -> Continue:
-            key = self.options["key"]
-            assert set(turn.state) <= {key}
-            turn.state[key] = turn.state.get(key, 0) + 1
-            turn.notes.append(f"{key}={turn.state[key]}")
+            if "language" not in turn.state:
+                turn.state["language"] = turn.user_text
+                turn.notes.append("Язык подтверждён.")
+
+            turn.notes.append(f"Пиши на {turn.state['language']}.")
+            return Continue()
+
+    class CodeOnlySkill(Skill):
+        def before(self, turn: Turn) -> Continue:
+            assert turn.state == {}
+            assert turn.notes[-1] == "Пиши на Python."
+            turn.notes.append("Верни только код.")
+            return Continue()
+
+    fake_llm_client = FakeLLM(
+        [
+            LLMResponse(text="Первый ответ", usage=Usage()),
+            LLMResponse(text="Второй ответ", usage=Usage()),
+        ]
+    )
+    agent = Agent(
+        llm_client=fake_llm_client,
+        system_prompt="Помогай писать код.",
+        skills=[RememberLanguageSkill(), CodeOnlySkill()],
+    )
+
+    agent.send("Python")
+    agent.send("Теперь добавь сортировку.")
+
+    assert fake_llm_client.calls[0].messages[0]["content"] == (
+        "Помогай писать код.\n\nЯзык подтверждён.\n\nПиши на Python.\n\nВерни только код."
+    )
+    assert fake_llm_client.calls[1].messages[0]["content"] == (
+        "Помогай писать код.\n\nПиши на Python.\n\nВерни только код."
+    )
+
+
+def test_agent_applies_after_hooks_in_order() -> None:
+    class HeadingSkill(Skill):
+        def before(self, turn: Turn) -> Continue:
+            turn.state["heading"] = "Решение"
             return Continue()
 
         def after(self, turn: Turn, reply: str) -> str:
-            key = self.options["key"]
-            return f"{reply} {key}={turn.state[key]}"
+            return f"{turn.state['heading']}\n{reply}"
 
-    skills = [CountingSkill(key="a"), CountingSkill(key="b")]
-    llm = FakeLLM(["Код", "Код", "Код"])
-    agent = Agent(llm, "Промпт", skills)
+    class AssumptionsSkill(Skill):
+        def after(self, turn: Turn, reply: str) -> str:
+            assert reply == "Решение\nГотовый код"
+            return f"{reply}\n\nДопущения\nВ каждой записи есть поле score."
 
-    assert agent.send("Первый") == "Код a=1 b=1"
-    assert agent.send("Второй") == "Код a=2 b=2"
-    assert Agent(llm, "Промпт", skills).send("Новый диалог") == "Код a=1 b=1"
-    assert [request.messages[0]["content"] for request in llm.calls] == [
-        "Промпт\n\na=1\n\nb=1",
-        "Промпт\n\na=2\n\nb=2",
-        "Промпт\n\na=1\n\nb=1",
+    fake_llm_client = FakeLLM([LLMResponse(text="Готовый код", usage=Usage())])
+    agent = Agent(
+        llm_client=fake_llm_client,
+        system_prompt="Помогай писать код.",
+        skills=[HeadingSkill(), AssumptionsSkill()],
+    )
+
+    expected = "Решение\nГотовый код\n\nДопущения\nВ каждой записи есть поле score."
+
+    assert agent.send("Напиши сортировку.") == expected
+    assert agent.history[-1] == {"role": "assistant", "content": expected}
+    after_events = [event for event in agent.trace if event.data.get("hook") == "after"]
+    assert [(event.kind, event.status, event.data["changed"]) for event in after_events] == [
+        ("skill", "ok", True),
+        ("skill", "ok", True),
     ]
 
 
-def test_hook_failures_are_traced_and_remaining_hooks_run() -> None:
-    class Broken(Skill):
+def test_agent_continues_after_skill_errors() -> None:
+    class BrokenSkill(Skill):
         name = "broken"
 
         def before(self, turn: Turn) -> Continue:
-            turn.notes.append("partial")
-            raise RuntimeError("before failed")
+            turn.notes.append("Незавершённая заметка.")
+            raise RuntimeError("before упал")
 
         def after(self, turn: Turn, reply: str) -> str:
-            raise RuntimeError("after failed")
+            raise RuntimeError("after упал")
 
-    class Working(Skill):
-        name = "working"
-
+    class WorkingSkill(Skill):
         def before(self, turn: Turn) -> Continue:
-            turn.notes.append("good")
+            turn.notes.append("Верни готовый код.")
             return Continue()
 
         def after(self, turn: Turn, reply: str) -> str:
-            return f"{reply} OK"
+            return f"Решение\n{reply}"
 
-    llm = FakeLLM(["Done"])
-    agent = Agent(llm, "Base", [Broken(), Working()])
+    fake_llm_client = FakeLLM([LLMResponse(text="Готовый код", usage=Usage())])
+    agent = Agent(
+        llm_client=fake_llm_client,
+        system_prompt="Помогай писать код.",
+        skills=[BrokenSkill(), WorkingSkill()],
+    )
 
-    assert agent.send("request") == "Done OK"
-    assert llm.calls[0].messages[0]["content"] == "Base\n\ngood"
-    errors = [event for event in agent.trace if event.kind == "error"]
-    assert [(event.name, event.data["hook"], event.data["error"]) for event in errors] == [
-        ("broken", "before", "before failed"),
-        ("broken", "after", "after failed"),
+    assert agent.send("Напиши сортировку.") == "Решение\nГотовый код"
+    assert fake_llm_client.calls[0].messages[0]["content"] == (
+        "Помогай писать код.\n\nВерни готовый код."
+    )
+
+    errors = [event for event in agent.trace if event.status == "error"]
+    assert [(event.kind, event.name) for event in errors] == [
+        ("skill", "broken"),
+        ("skill", "broken"),
+    ]
+    assert [event.data for event in errors] == [
+        {"hook": "before", "error": "before упал", "type": "RuntimeError"},
+        {"hook": "after", "error": "after упал", "type": "RuntimeError"},
     ]
 
 
@@ -139,7 +188,7 @@ def test_dialogue_and_shared_llm_work_with_team_judge() -> None:
         "code_reason": "Пример ответа судьи.",
     }
     llm = FakeLLM(["```python\nprint(1)\n```", json.dumps(response)])
-    agent = Agent(llm, "Промпт", [])
+    agent: AgentProtocol = Agent(llm, "Промпт", [])
     agent.send(case.prompt)
 
     result = evaluate_dialogue(llm, case, agent.history, model="fake", config="bare")
@@ -150,3 +199,24 @@ def test_dialogue_and_shared_llm_work_with_team_judge() -> None:
     assert schema is not None
     assert schema["type"] == "object"
     assert json.loads(judge_request.messages[1]["content"])["dialogue"] == agent.history
+
+
+def test_invalid_hook_returns_are_reported_and_do_not_change_reply() -> None:
+    class InvalidSkill(Skill):
+        def before(self, turn: Turn) -> Continue:
+            turn.notes.append("Частичная заметка")
+            return cast(Continue, None)
+
+        def after(self, turn: Turn, reply: str) -> str:
+            return cast(str, 42)
+
+    fake = FakeLLM(["Ответ"])
+    agent = Agent(fake, "Промпт", [InvalidSkill()])
+
+    assert agent.send("Запрос") == "Ответ"
+    assert fake.calls[0].messages[0]["content"] == "Промпт"
+    errors = [event for event in agent.trace if event.status == "error"]
+    assert [(event.data["hook"], event.data["type"]) for event in errors] == [
+        ("before", "TypeError"),
+        ("after", "TypeError"),
+    ]
