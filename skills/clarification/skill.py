@@ -75,9 +75,31 @@ class ClarificationSkill(Skill):
 
     def after(self, turn: Turn, reply: str) -> str:
         state: Dialogue | None = turn.state.pop("dialogue", None)
-        if state and state.assumptions:
-            prose = re.sub(r"(?ms)^ *(\x60{3,}|~{3,})[^\n]*\n.*?^ *\1[ \t]*$", "", reply)
-            if not re.search(r"(?im)^\s*(?:#{1,6}\s+)?[*_]*допущения[*_: ]*\s*$", prose):
-                block = "\n".join(f"- {value}" for value in state.assumptions)
-                return f"{reply.rstrip()}\n\nДопущения\n{block}"
-        return reply
+        if not state or not state.assumptions:
+            return reply
+
+        # Preserve offsets so an example heading inside a code block never becomes the insertion point.
+        prose = re.sub(
+            r"(?ms)^ *(`{3,}|~{3,})[^\n]*\n.*?^ *\1[ \t]*$",
+            lambda m: " " * len(m[0]),
+            reply,
+        )
+        heading = re.search(
+            r"(?im)^[ \t]*(?:#{1,6}[ \t]+)?[*_]*допущения[*_: \t]*$", prose
+        )
+        if heading is None:
+            block = "\n".join(f"- {value}" for value in state.assumptions)
+            return f"{reply.rstrip()}\n\nДопущения\n{block}"
+
+        section = re.split(r"(?m)^ {0,3}#{1,6}[ \t]+", prose[heading.end():], maxsplit=1)[0]
+
+        def normalized(line: str) -> str:
+            return " ".join(line.casefold().strip(" \t.*_`").split())
+
+        listed = {
+            normalized(re.sub(r"^\s*(?:[-*+] |\d+[.)] )", "", line))
+            for line in section.splitlines()
+        }
+        missing = [value for value in state.assumptions if normalized(value) not in listed]
+        addition = "".join(f"\n- {value}" for value in missing)
+        return reply[:heading.end()] + addition + reply[heading.end():]

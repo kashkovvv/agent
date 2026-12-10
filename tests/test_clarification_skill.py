@@ -163,3 +163,17 @@ def test_simulator_limit_history_and_code_take_precedence():
     assert sim.reply("Ещё вопрос?\n" + CODE) is None
     assert sim.reply("Привет") is None
     assert len(llm.calls) == 2
+
+
+def test_partial_assumptions_section_keeps_extra_choices_and_repairs_omission():
+    first = detail("Порядок", assumption="По возрастанию")
+    second = detail("Копия", assumption="Вернуть новый список")
+    final = (
+        "```text\nДопущения\n- Вернуть новый список\n```\n\n"
+        "### Допущения\n- **По возрастанию**.\n- Имя функции выбрано самостоятельно.\n"
+        "### Пример\nВернуть новый список"
+    )
+    agent, _ = build([analysis(first, second, stop=True), final])
+    assert agent.send("Сортировка") == final.replace(
+        "### Допущения\n", "### Допущения\n- Вернуть новый список\n"
+    )
