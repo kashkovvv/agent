@@ -20,6 +20,7 @@ from agent.config import SKILL_REGISTRY
 from agent.llm import FakeLLM
 from agent.types import Continue, LLMResponse, Skill, Turn, Usage
 from evals.cache import CachedLLM
+from skills.clarification.analyze import SCHEMA
 
 
 def test_cli_traces_each_turn_and_replays_cached_answers(
@@ -348,14 +349,80 @@ def test_cli_explains_sdk_error_and_sets_timeout(monkeypatch, capsys, error_type
     sdk.chat.completions.create.assert_called_once()
 
 
-@pytest.mark.parametrize("use_tools", [False, True])
-def test_aicrew_rejects_unsupported_config_before_sdk(tmp_path, monkeypatch, capsys, use_tools):
-    config = _config_file(tmp_path, "tools: [read_file]") if use_tools else "clarification"
+def test_aicrew_rejects_tools_before_sdk(tmp_path, monkeypatch, capsys):
+    config = _config_file(tmp_path, "tools: [read_file]")
     sdk = Mock(side_effect=AssertionError("SDK should not be initialized"))
     monkeypatch.setattr("agent.llm.OpenAI", sdk)
     assert cli.main(["--provider", "aicrew", "--config", str(config), "--model", "think"]) == 1
     assert "AICrew не поддерживает" in capsys.readouterr().err
     sdk.assert_not_called()
+
+
+def test_aicrew_clarification_uses_schema_then_writes_code(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    summary = "Функция сортировки записей на Python."
+    missing_language = {
+        "description": "Язык программирования",
+        "question": "На каком языке писать?",
+        "assumption": "Python",
+        "impact": 3,
+        "rework": 2,
+        "answer_cost": 1,
+        "security": False,
+        "delegated": False,
+    }
+    code = "def sort_records(records):\n    return sorted(records, key=lambda row: row['score'])"
+    replies = [
+        json.dumps({"summary": summary, "details": [missing_language], "stop_questions": False}),
+        json.dumps({"summary": summary, "details": [], "stop_questions": False}),
+        code,
+    ]
+    streams = []
+    for reply in replies:
+        stream = MagicMock()
+        stream.__enter__.return_value = stream
+        stream.__iter__.return_value = iter(
+            [
+                SimpleNamespace(
+                    usage=None,
+                    choices=[
+                        SimpleNamespace(delta=SimpleNamespace(content=text), finish_reason=end)
+                    ],
+                )
+                for text, end in [(reply[:10], None), (reply[10:], "stop")]
+            ]
+        )
+        streams.append(stream)
+
+    sdk = Mock()
+    sdk.chat.completions.create.side_effect = streams
+    monkeypatch.setattr("agent.llm.OpenAI", Mock(return_value=sdk))
+    monkeypatch.setenv("AICREW_API_KEY", "test-aicrew")
+    inputs = iter(["Напиши сортировку", "На Python", "/exit"])
+    monkeypatch.setattr("builtins.input", lambda _: next(inputs))
+
+    assert (
+        cli.main(
+            ["--provider", "aicrew", "--config", "clarification", "--model", "think", "--no-cache"]
+        )
+        == 0
+    )
+    output = capsys.readouterr().out
+    assert "Агент: 1. На каком языке писать?" in output
+    assert f"Агент: {code}" in output
+    analysis_request, followup_request, answer_request = [
+        call.kwargs for call in sdk.chat.completions.create.call_args_list
+    ]
+    for request in (analysis_request, followup_request):
+        assert request["response_format"] == {
+            "type": "json_schema",
+            "json_schema": {"name": "response", "schema": SCHEMA, "strict": True},
+        }
+        assert "extra_body" not in request
+        assert request["stream"] is True
+    assert "response_format" not in answer_request
+    assert answer_request["messages"][-2]["content"] == "1. На каком языке писать?"
 
 
 def test_providers_use_separate_keys_and_cache(tmp_path, monkeypatch, capsys) -> None:

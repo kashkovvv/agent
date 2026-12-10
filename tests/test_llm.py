@@ -339,12 +339,10 @@ def test_aicrew_interrupted_stream_is_not_cached(tmp_path, monkeypatch, raise_du
     sdk.chat.completions.create.return_value.__exit__.assert_called_once()
 
 
-def test_aicrew_rejects_schema_and_tool_options(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_aicrew_rejects_tool_options(monkeypatch: pytest.MonkeyPatch) -> None:
     sdk = _aicrew_sdk(monkeypatch, [])
     client = AICrewLLM("think")
     messages = [{"role": "user", "content": "Привет"}]
-    with pytest.raises(ValueError, match="AICrew"):
-        client.complete(messages, json_schema={})
     with pytest.raises(ValueError, match="инструмент"):
         client.complete(messages, tools=[])
     with pytest.raises(ValueError, match="инструмент"):

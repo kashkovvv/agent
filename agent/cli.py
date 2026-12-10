@@ -182,10 +182,8 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         config = load_config(args.config)
-        if args.provider == "aicrew" and (
-            config.tools or any(skill.name == "clarification" for skill in config.skills)
-        ):
-            raise ConfigError("AICrew не поддерживает скил clarification и инструменты.")
+        if args.provider == "aicrew" and config.tools:
+            raise ConfigError("AICrew не поддерживает вызов инструментов.")
 
         if args.check_config:
             build_agent(config, llm_client=FakeLLM([]), workspace=args.workspace)

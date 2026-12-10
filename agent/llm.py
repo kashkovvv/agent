@@ -143,6 +143,13 @@ class _CompletionOptions(TypedDict, total=False):
     tool_choice: ChatCompletionToolChoiceOptionParam
 
 
+def _structured_response_format(json_schema: dict) -> ResponseFormatJSONSchema:
+    return {
+        "type": "json_schema",
+        "json_schema": {"name": "response", "schema": json_schema, "strict": True},
+    }
+
+
 class OpenAICompatLLM:
     def __init__(
         self, model_name: str, *, timeout: float | None = None, client: OpenAI | None = None
@@ -161,14 +168,7 @@ class OpenAICompatLLM:
     ) -> LLMResponse:
         options: _CompletionOptions = {}
         if json_schema is not None:
-            options["response_format"] = {
-                "type": "json_schema",
-                "json_schema": {
-                    "name": "response",
-                    "schema": json_schema,
-                    "strict": True,
-                },
-            }
+            options["response_format"] = _structured_response_format(json_schema)
         tools = tool_options.get("tools")
         tool_choice = tool_options.get("tool_choice")
         if tools:
@@ -220,10 +220,11 @@ class AICrewLLM:
         temperature: float = 0.0,
         **tool_options: Unpack[ToolOptions],
     ) -> LLMResponse:
-        if json_schema is not None or tool_options:
-            raise ValueError(
-                "AICrew поддерживает только текстовые запросы без JSON Schema и инструментов"
-            )
+        if tool_options:
+            raise ValueError("AICrew не поддерживает вызов инструментов")
+        options: _CompletionOptions = {}
+        if json_schema is not None:
+            options["response_format"] = _structured_response_format(json_schema)
 
         parts: list[str] = []
         usage = None
@@ -233,6 +234,7 @@ class AICrewLLM:
             messages=cast(list[ChatCompletionMessageParam], messages),
             temperature=temperature,
             stream=True,
+            **options,
         ) as stream:
             for chunk in stream:
                 if chunk.usage is not None:
