@@ -152,7 +152,9 @@ def test_cli_runs_configured_tool_through_tracing_and_cache(tmp_path, monkeypatc
     assert len(list(cache_dir.glob("*.json"))) == 2
 
 
-def test_cli_displays_model_error(monkeypatch, capsys) -> None:
+def test_cli_displays_model_error(monkeypatch, capsys, tmp_path) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     assert cli.main(["--model", "provider/model"]) == 1
     assert "OPENROUTER_API_KEY" in capsys.readouterr().err
@@ -426,6 +428,7 @@ def test_aicrew_clarification_uses_schema_then_writes_code(
 
 
 def test_providers_use_separate_keys_and_cache(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter")
     monkeypatch.delenv("AICREW_API_KEY", raising=False)
     args = ["--model", "think", "--cache-dir", str(tmp_path), "--trace"]

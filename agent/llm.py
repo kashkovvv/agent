@@ -4,9 +4,13 @@ import os
 from collections.abc import Callable, Iterable
 from copy import deepcopy
 from dataclasses import dataclass
+from math import isfinite
+from pathlib import Path
 from time import perf_counter
 from typing import TypedDict, Unpack, cast
+from urllib.parse import urlsplit
 
+from dotenv import dotenv_values
 from openai import OpenAI
 from openai.types.chat import (
     ChatCompletionMessageParam,
@@ -20,6 +24,7 @@ from agent.types import Event, LLMClient, LLMResponse, Message, ToolLLMClient, T
 DEFAULT_TIMEOUT = 60.0
 OPENROUTER_KEY = "OPENROUTER_API_KEY"
 AICREW_KEY = "AICREW_API_KEY"
+OPENROUTER_URL = "https://openrouter.ai/api/v1"
 
 
 class IncompleteStreamError(RuntimeError):
@@ -27,22 +32,34 @@ class IncompleteStreamError(RuntimeError):
 
 
 def _create_sdk(
-    base_url: str, key_name: str, client: OpenAI | None, timeout: float | None
+    base_url: str,
+    key_name: str,
+    client: OpenAI | None,
+    timeout: float | None,
+    settings: dict[str, str | None],
 ) -> OpenAI:
     if client is not None:
         if timeout is None:
             return client.with_options(max_retries=1)
         return client.with_options(max_retries=1, timeout=timeout)
 
-    api_key = os.environ.get(key_name, "").strip()
+    api_key = (settings.get(key_name) or "").strip()
     if not api_key:
         raise ValueError(f"Укажи {key_name} перед запуском агента")
+    if timeout is None:
+        timeout = float(settings.get("OPENAI_TIMEOUT") or DEFAULT_TIMEOUT)
+    if not isfinite(timeout) or timeout <= 0:
+        raise ValueError("OPENAI_TIMEOUT должен быть положительным числом")
     return OpenAI(
         base_url=base_url,
         api_key=api_key,
         max_retries=1,
-        timeout=DEFAULT_TIMEOUT if timeout is None else timeout,
+        timeout=timeout,
     )
+
+
+def _api_settings() -> dict[str, str | None]:
+    return {**dotenv_values(Path.cwd() / ".env"), **os.environ}
 
 
 @dataclass
@@ -155,9 +172,12 @@ class OpenAICompatLLM:
         self, model_name: str, *, timeout: float | None = None, client: OpenAI | None = None
     ) -> None:
         self.model = model_name
-        self._sdk_client = _create_sdk(
-            "https://openrouter.ai/api/v1", OPENROUTER_KEY, client, timeout
-        )
+        settings = _api_settings()
+        base_url = (settings.get("OPENAI_BASE_URL") or "").strip() or OPENROUTER_URL
+        hostname = client.base_url.host if client is not None else urlsplit(base_url).hostname
+        self._is_openrouter = hostname == "openrouter.ai"
+        key_name = OPENROUTER_KEY if self._is_openrouter else "OPENAI_API_KEY"
+        self._sdk_client = _create_sdk(base_url, key_name, client, timeout, settings)
 
     def complete(
         self,
@@ -175,7 +195,7 @@ class OpenAICompatLLM:
             options["tools"] = cast(list[ChatCompletionToolParam], tools)
         if tool_choice is not None:
             options["tool_choice"] = cast(ChatCompletionToolChoiceOptionParam, tool_choice)
-        if json_schema is not None or tools:
+        if self._is_openrouter and (json_schema is not None or tools):
             options["extra_body"] = {"provider": {"require_parameters": True}}
 
         completion = self._sdk_client.chat.completions.create(
@@ -211,7 +231,9 @@ class AICrewLLM:
         self, model_name: str, *, timeout: float | None = None, client: OpenAI | None = None
     ) -> None:
         self.model = model_name
-        self._sdk_client = _create_sdk("https://aicrew.fun/v1", AICREW_KEY, client, timeout)
+        self._sdk_client = _create_sdk(
+            "https://aicrew.fun/v1", AICREW_KEY, client, timeout, _api_settings()
+        )
 
     def complete(
         self,

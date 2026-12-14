@@ -348,3 +348,38 @@ def test_aicrew_rejects_tool_options(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(ValueError, match="инструмент"):
         client.complete(messages, tool_choice="none")
     sdk.chat.completions.create.assert_not_called()
+
+
+def test_compatible_endpoint_reads_dotenv_and_respects_exported_settings(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_TIMEOUT", "12")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "other-service-key")
+    (tmp_path / ".env").write_text(
+        "OPENAI_BASE_URL=https://example.com/v1\nOPENAI_TIMEOUT=240\n", encoding="utf-8"
+    )
+    sdk = Mock()
+    sdk.chat.completions.create.return_value = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="{}"))], usage=None
+    )
+    factory = Mock(return_value=sdk)
+    monkeypatch.setattr("agent.llm.OpenAI", factory)
+
+    with pytest.raises(ValueError, match="OPENAI_API_KEY"):
+        OpenAICompatLLM("example-model")
+    factory.assert_not_called()
+
+    with (tmp_path / ".env").open("a", encoding="utf-8") as env:
+        env.write("OPENAI_API_KEY=custom-key\n")
+    llm_client = OpenAICompatLLM("example-model")
+    llm_client.complete([{"role": "user", "content": "Ответь"}], json_schema={"type": "object"})
+
+    factory.assert_called_once_with(
+        base_url="https://example.com/v1", api_key="custom-key", max_retries=1, timeout=12.0
+    )
+    request = sdk.chat.completions.create.call_args.kwargs
+    assert request["response_format"]["type"] == "json_schema"
+    assert "extra_body" not in request
