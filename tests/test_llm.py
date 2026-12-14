@@ -76,6 +76,13 @@ def completion(message=None, *, include_usage=True):
     return httpx.Response(200, json=data)
 
 
+@pytest.fixture(autouse=True)
+def isolated_api_environment(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    for name in ("OPENAI_BASE_URL", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "OPENAI_TIMEOUT"):
+        monkeypatch.delenv(name, raising=False)
+
+
 @pytest.fixture
 def api(monkeypatch):
     """Use the real SDK's serialization, response parsing, and retry policy."""
@@ -186,3 +193,48 @@ def test_openrouter_requires_the_openrouter_key(monkeypatch) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "unrelated")
     with pytest.raises(ValueError, match="OPENROUTER_API_KEY"):
         OpenAICompatLLM("provider/model")
+
+
+def test_custom_api_endpoint_and_key(api, monkeypatch):
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://aicrew.fun/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", "custom-key")
+    client, requests = api(completion())
+    client.model = "think"
+    client.complete(MESSAGES, json_schema={"type": "object", "properties": {}})
+    assert str(requests[0].url) == "https://aicrew.fun/v1/chat/completions"
+    assert requests[0].headers["Authorization"] == "Bearer custom-key"
+    body = json.loads(requests[0].content)
+    assert body["model"] == "think"
+    assert "response_format" in body
+    assert "provider" not in body
+
+
+def test_configured_request_timeout(api, monkeypatch):
+    monkeypatch.setenv("OPENAI_TIMEOUT", "240")
+    client, _ = api(completion())
+    assert client.client.timeout == 240
+
+
+def test_default_request_timeout(api, monkeypatch):
+    monkeypatch.delenv("OPENAI_TIMEOUT", raising=False)
+    client, _ = api(completion())
+    assert client.client.timeout == 180
+
+
+def test_api_settings_are_loaded_from_dotenv(api, tmp_path):
+    (tmp_path / ".env").write_text(
+        "OPENAI_BASE_URL=https://aicrew.fun/v1\nOPENAI_API_KEY=file-key\nOPENAI_TIMEOUT=240\n",
+        encoding="utf-8",
+    )
+    client, requests = api(completion())
+    client.complete(MESSAGES)
+    assert str(requests[0].url) == "https://aicrew.fun/v1/chat/completions"
+    assert requests[0].headers["Authorization"] == "Bearer file-key"
+    assert client.client.timeout == 240
+
+
+def test_exported_environment_has_priority_over_dotenv(api, tmp_path, monkeypatch):
+    (tmp_path / ".env").write_text("OPENAI_TIMEOUT=240\n", encoding="utf-8")
+    monkeypatch.setenv("OPENAI_TIMEOUT", "300")
+    client, _ = api(completion())
+    assert client.client.timeout == 300

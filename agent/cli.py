@@ -30,9 +30,9 @@ def _print_trace(events: list[Event], elapsed: int) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Ручной диалог с агентом через OpenRouter.")
+    parser = argparse.ArgumentParser(description="Ручной диалог с агентом через совместимый API.")
     parser.add_argument("--config", default="bare", help="Имя варианта или путь к YAML.")
-    parser.add_argument("--model", required=True, help="Идентификатор модели OpenRouter.")
+    parser.add_argument("--model", required=True, help="Идентификатор модели API.")
     parser.add_argument("--trace", action="store_true", help="Печатать события и токены хода.")
     parser.add_argument("--no-cache", action="store_true", help="Отключить кэш ответов.")
     parser.add_argument("--cache-dir", type=Path, default=Path("evals/cache"))

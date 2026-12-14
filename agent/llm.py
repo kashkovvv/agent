@@ -4,9 +4,11 @@ import os
 from collections.abc import Callable, Iterable
 from copy import deepcopy
 from dataclasses import dataclass
+from pathlib import Path
 from time import perf_counter
 from typing import TypedDict, cast
 
+from dotenv import load_dotenv
 from openai import OpenAI
 from openai.types.chat import (
     ChatCompletionMessageParam,
@@ -109,18 +111,33 @@ class OpenAICompatLLM:
     def __init__(self, model: str, *, client: OpenAI | None = None) -> None:
         self.model = model
         if client is None:
-            api_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+            load_dotenv(Path.cwd() / ".env", override=False)
+            base_url = (
+                os.environ.get("OPENAI_BASE_URL", "").strip() or "https://openrouter.ai/api/v1"
+            )
+            key_name = (
+                "OPENROUTER_API_KEY"
+                if base_url.rstrip("/") == "https://openrouter.ai/api/v1"
+                else "OPENAI_API_KEY"
+            )
+            api_key = os.environ.get(key_name, "").strip()
+            if not api_key and key_name == "OPENAI_API_KEY":
+                api_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
             if not api_key:
-                raise ValueError("Set OPENROUTER_API_KEY to use OpenRouter")
+                raise ValueError(f"Set {key_name} to use the model API")
+            timeout = float(os.environ.get("OPENAI_TIMEOUT", "180"))
+            if timeout <= 0:
+                raise ValueError("OPENAI_TIMEOUT must be greater than zero")
             client = OpenAI(
-                base_url="https://openrouter.ai/api/v1",
+                base_url=base_url,
                 api_key=api_key,
                 max_retries=1,
-                timeout=60.0,
+                timeout=timeout,
             )
         else:
             client = client.with_options(max_retries=1)
         self.client = client
+        self.is_openrouter = self.client.base_url.host == "openrouter.ai"
 
     def complete(
         self,
@@ -141,7 +158,7 @@ class OpenAICompatLLM:
             options["tools"] = cast(Iterable[ChatCompletionToolParam], tools)
         if tool_choice is not None:
             options["tool_choice"] = cast(ChatCompletionToolChoiceOptionParam, tool_choice)
-        if json_schema is not None or tools:
+        if self.is_openrouter and (json_schema is not None or tools):
             options["extra_body"] = {"provider": {"require_parameters": True}}
 
         response = self.client.chat.completions.create(

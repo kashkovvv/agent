@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "agent"
 version = "0.1.0"
 requires-python = ">=3.11"
-dependencies = ["openai", "pyyaml"]
+dependencies = ["openai", "pyyaml", "python-dotenv"]
 
 [project.scripts]
 agent = "agent.cli:main"

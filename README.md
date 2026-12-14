@@ -14,7 +14,7 @@ python -m pytest
 ruff check .
 ```
 
-Автоматическим тестам хватает подменённых клиентов. Ключ OpenRouter для них не нужен.
+Автоматическим тестам хватает подменённых клиентов. Ключ API для них не нужен.
 
 Проверку типов во всём проекте можно запустить отдельно.
 
@@ -24,22 +24,28 @@ python -m mypy agent skills evals tests
 
 ## Ручной диалог
 
-Скопируйте образец в `.env` и заполните `OPENROUTER_API_KEY`. Затем экспортируйте переменную и запустите агент, подставив идентификатор модели OpenRouter вместо `provider/model`.
+Скопируйте `.env.example` в `.env` и заполните `OPENROUTER_API_KEY`.
+Запускайте команды из корня проекта и подставьте ID модели OpenRouter вместо
+`provider/model`.
 
 ```bash
-cp .env.example .env
-# Заполните OPENROUTER_API_KEY в .env перед запуском
-set -a
-source ./.env
-set +a
 agent --config bare --model provider/model --trace
-agent --config prompt_only --model provider/model --trace
-agent --config clarification --model provider/model --trace
 ```
 
 Можно также запустить `python -m agent`. Для выхода введите `/exit` или нажмите Ctrl+D. Флаг `--trace` показывает события, время и токены текущего хода. Кэш по умолчанию хранится в `evals/cache/`. Его можно отключить флагом `--no-cache`.
 
 Для варианта `clarification` нужна модель с поддержкой структурированных ответов по JSON Schema. Свой YAML можно передать как `--config путь/к/файлу.yaml`. Настройка инструментов описана в [документации агента](docs/orchestration.md#инструменты).
+
+## Автоматический прогон
+
+Для короткой проверки запустите один кейс с моделью, поддерживающей JSON Schema.
+
+```bash
+python -m evals.run --models provider/model --configs bare --cases A1
+```
+
+Диалоги и сводка метрик сохраняются в `evals/results/`. Выбор моделей для судьи
+и симулятора, повторы и кэш описаны в [инструкции runner](docs/evaluation.md#запуск).
 
 Документация в [docs/](docs/README.md), начинать с [docs/architecture.md](docs/architecture.md).
 
