@@ -112,9 +112,9 @@ def test_partial_delegation_and_budget_become_concrete_assumptions():
     assert reply == CODE + "\n\nДопущения\n- Python\n- Целые числа"
     prompt = llm.calls[-1].messages[0]["content"]
     assert all(text in prompt for text in ("Python", "Целые числа", "CSV"))
-    history = json.loads(llm.calls[-2].messages[1]["content"])["history"]
-    assert [m["content"] for m in history] == [
-        "Экспорт",
+    context = json.loads(llm.calls[-2].messages[1]["content"])
+    assert context["request"] == "Экспорт"
+    assert [m["content"] for m in context["history"]] == [
         "1. Язык?",
         "Решай сам",
         "1. Формат?",

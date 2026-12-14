@@ -360,8 +360,9 @@ def test_aicrew_rejects_tools_before_sdk(tmp_path, monkeypatch, capsys):
     sdk.assert_not_called()
 
 
+@pytest.mark.parametrize("split", [False, True])
 def test_aicrew_clarification_uses_schema_then_writes_code(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], split: bool
 ) -> None:
     summary = "Функция сортировки записей на Python."
     missing_language = {
@@ -397,25 +398,30 @@ def test_aicrew_clarification_uses_schema_then_writes_code(
         )
         streams.append(stream)
 
-    sdk = Mock()
-    sdk.chat.completions.create.side_effect = streams
-    monkeypatch.setattr("agent.llm.OpenAI", Mock(return_value=sdk))
+    generator_sdk = Mock()
+    analyzer_sdk = Mock() if split else generator_sdk
+    if split:
+        generator_sdk.chat.completions.create.side_effect = streams[2:]
+        analyzer_sdk.chat.completions.create.side_effect = streams[:2]
+    else:
+        generator_sdk.chat.completions.create.side_effect = streams
+    factory = Mock(side_effect=[generator_sdk, analyzer_sdk])
+    monkeypatch.setattr("agent.llm.OpenAI", factory)
     monkeypatch.setenv("AICREW_API_KEY", "test-aicrew")
     inputs = iter(["Напиши сортировку", "На Python", "/exit"])
     monkeypatch.setattr("builtins.input", lambda _: next(inputs))
 
-    assert (
-        cli.main(
-            ["--provider", "aicrew", "--config", "clarification", "--model", "think", "--no-cache"]
-        )
-        == 0
-    )
+    args = ["--provider", "aicrew", "--config", "clarification", "--model", "think", "--no-cache"]
+    if split:
+        args += ["--analysis-model", "fast-model"]
+    assert cli.main(args) == 0
     output = capsys.readouterr().out
     assert "Агент: 1. На каком языке писать?" in output
     assert f"Агент: {code}" in output
-    analysis_request, followup_request, answer_request = [
-        call.kwargs for call in sdk.chat.completions.create.call_args_list
+    analysis_request, followup_request = [
+        call.kwargs for call in analyzer_sdk.chat.completions.create.call_args_list[:2]
     ]
+    answer_request = generator_sdk.chat.completions.create.call_args.kwargs
     for request in (analysis_request, followup_request):
         assert request["response_format"] == {
             "type": "json_schema",
@@ -423,7 +429,9 @@ def test_aicrew_clarification_uses_schema_then_writes_code(
         }
         assert "extra_body" not in request
         assert request["stream"] is True
+        assert request["model"] == ("fast-model" if split else "think")
     assert "response_format" not in answer_request
+    assert answer_request["model"] == "think"
     assert answer_request["messages"][-2]["content"] == "1. На каком языке писать?"
 
 

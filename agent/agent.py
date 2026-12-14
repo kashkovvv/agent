@@ -16,6 +16,7 @@ class Agent(AgentProtocol):
         system_prompt: str,
         skills: Sequence[Skill] = (),
         *,
+        skill_llm_client: LLMClient | None = None,
         tools: Sequence[Tool] | None = None,
         workspace: str | Path = ".",
         max_tool_calls: int = DEFAULT_MAX_TOOL_CALLS,
@@ -28,6 +29,11 @@ class Agent(AgentProtocol):
         self._tool_runner = ToolRunner(tools, Path(workspace), max_tool_calls) if tools else None
 
         self._llm_client = TracedLLM(llm_client=llm_client, trace=self.trace)
+        self._skill_llm_client = (
+            self._llm_client
+            if skill_llm_client is None
+            else TracedLLM(llm_client=skill_llm_client, trace=self.trace, role="skill")
+        )
 
     def send(self, text: str) -> str:
         self.history.append({"role": "user", "content": text})
@@ -38,7 +44,7 @@ class Agent(AgentProtocol):
             turn = Turn(
                 history=self.history,
                 user_text=text,
-                llm_client=self._llm_client,
+                llm_client=self._skill_llm_client,
                 notes=notes,
                 state=skill_state,
                 trace=self.trace,

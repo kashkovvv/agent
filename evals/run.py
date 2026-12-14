@@ -12,7 +12,7 @@ from time import perf_counter
 from openai import OpenAIError
 
 from agent.config import AgentConfig, build_agent, load_config
-from agent.llm import OpenAICompatLLM, TracedLLM
+from agent.llm import AICrewLLM, OpenAICompatLLM, TracedLLM
 from agent.types import LLMClient
 from evals.cache import CachedLLM
 from evals.case_loader import load_cases
@@ -29,9 +29,11 @@ def run_case(
     agent_llm: LLMClient,
     simulator_llm: LLMClient,
     judge_llm: LLMClient,
+    *,
+    analysis_llm: LLMClient | None = None,
 ) -> tuple[RunResult, dict]:
     started = perf_counter()
-    agent = build_agent(config, agent_llm)
+    agent = build_agent(config, agent_llm, skill_llm_client=analysis_llm)
     simulator = UserSimulator(case, TracedLLM(simulator_llm, agent.trace, "simulator"))
     user_text = case.prompt
     # Six turns also bound replies with neither code nor countable questions.
@@ -66,6 +68,8 @@ def run_case(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Прогон тест-кейсов через совместимый API.")
     parser.add_argument("--models", nargs="+", required=True, help="ID моделей агента.")
+    parser.add_argument("--provider", choices=("openrouter", "aicrew"), default="openrouter")
+    parser.add_argument("--analysis-model", help="Отдельная модель анализа для clarification.")
     parser.add_argument(
         "--configs",
         nargs="+",
@@ -83,6 +87,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.repeats < 1:
         parser.error("--repeats должен быть больше нуля")
+    if args.analysis_model is not None and not args.analysis_model.strip():
+        parser.error("--analysis-model должен содержать имя модели")
+    if args.analysis_model and "clarification" not in args.configs:
+        parser.error("--analysis-model требует вариант clarification")
 
     judge_model = args.judge_model or args.models[0]
     simulator_model = args.simulator_model or judge_model
@@ -94,10 +102,23 @@ def main(argv: list[str] | None = None) -> int:
                 parser.error(f"Неизвестные кейсы: {', '.join(sorted(unknown))}")
             cases = [case for case in cases if case.id in args.cases]
         configs = [load_config(name) for name in args.configs]
+        client_class = AICrewLLM if args.provider == "aicrew" else OpenAICompatLLM
+        cache_dir = (
+            Path("evals/cache") / "aicrew" if args.provider == "aicrew" else Path("evals/cache")
+        )
         clients = {
-            name: CachedLLM(OpenAICompatLLM(name), name, enabled=not args.no_cache)
+            name: CachedLLM(
+                client_class(name), name, cache_dir=cache_dir, enabled=not args.no_cache
+            )
             for name in dict.fromkeys([*args.models, judge_model, simulator_model])
         }
+        if args.analysis_model and args.analysis_model not in clients:
+            clients[args.analysis_model] = CachedLLM(
+                client_class(args.analysis_model),
+                args.analysis_model,
+                cache_dir=cache_dir,
+                enabled=not args.no_cache,
+            )
         directory = args.results_dir / datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
         directory.mkdir(parents=True)
         print(f"Результаты: {directory}", flush=True)
@@ -107,7 +128,12 @@ def main(argv: list[str] | None = None) -> int:
                 for config in configs:
                     for case in cases:
                         for repeat in range(1, args.repeats + 1):
-                            print(f"{model} / {config.name} / {case.id} / повтор {repeat}", flush=True)
+                            print(
+                                f"{model} / {config.name} / {case.id} / повтор {repeat}", flush=True
+                            )
+                            analysis_model = (
+                                args.analysis_model if config.name == "clarification" else None
+                            )
                             result, record = run_case(
                                 case,
                                 config,
@@ -115,12 +141,19 @@ def main(argv: list[str] | None = None) -> int:
                                 clients[model],
                                 clients[simulator_model],
                                 clients[judge_model],
+                                analysis_llm=clients[analysis_model]
+                                if analysis_model and analysis_model != model
+                                else None,
                             )
                             record.update(
                                 repeat=repeat,
                                 simulator_model=simulator_model,
                                 judge_model=judge_model,
                                 cache_enabled=not args.no_cache,
+                                analysis_model=(analysis_model or model)
+                                if config.name == "clarification"
+                                else None,
+                                provider=args.provider,
                             )
                             runs.write(json.dumps(record, ensure_ascii=False) + "\n")
                             runs.flush()

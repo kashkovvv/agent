@@ -139,7 +139,11 @@ def _load_skills(config_data: dict, config_path: Path) -> list[SkillConfig]:
 
 
 def build_agent(
-    config: AgentConfig | str | Path, llm_client: LLMClient, *, workspace: str | Path = "."
+    config: AgentConfig | str | Path,
+    llm_client: LLMClient,
+    *,
+    skill_llm_client: LLMClient | None = None,
+    workspace: str | Path = ".",
 ) -> Agent:
     if not isinstance(config, AgentConfig):
         config = load_config(config)
@@ -163,6 +167,7 @@ def build_agent(
         llm_client=llm_client,
         system_prompt=config.system_prompt,
         skills=skills,
+        skill_llm_client=skill_llm_client,
         tools=tools,
         workspace=workspace,
         max_tool_calls=config.max_tool_calls,

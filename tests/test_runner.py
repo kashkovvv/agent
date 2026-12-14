@@ -87,3 +87,40 @@ def test_question_limit_allows_one_final_answer():
     )
     assert record["dialogue"][-2]["content"] == run.LIMIT_REPLY
     assert len(agent.calls) == 2
+
+
+def test_runner_routes_analysis_to_dedicated_aicrew_model(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    models = {
+        "writer": FakeLLM([CODE]),
+        "reader": FakeLLM(['{"summary":"Развернуть строку","details":[],"stop_questions":false}']),
+        "judge": FakeLLM([VERDICT]),
+    }
+    monkeypatch.setattr(run, "AICrewLLM", models.__getitem__)
+    assert (
+        run.main(
+            [
+                "--provider",
+                "aicrew",
+                "--models",
+                "writer",
+                "--analysis-model",
+                "reader",
+                "--judge-model",
+                "judge",
+                "--configs",
+                "clarification",
+                "--cases",
+                "D1",
+                "--no-cache",
+            ]
+        )
+        == 0
+    )
+    (directory,) = (tmp_path / "evals/results").iterdir()
+    row = json.loads((directory / "runs.jsonl").read_text())
+    assert row["analysis_model"] == "reader"
+    assert row["provider"] == "aicrew"
+    assert row["trace"][0]["data"]["role"] == "skill"
+    assert models["reader"].calls[0].json_schema is not None
+    assert models["writer"].calls[0].json_schema is None

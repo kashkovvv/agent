@@ -111,10 +111,16 @@ class FakeLLM:
 
 class TracedLLM:
     def __init__(
-        self, llm_client: LLMClient, trace: list[Event], model_name: str | None = None
+        self,
+        llm_client: LLMClient,
+        trace: list[Event],
+        model_name: str | None = None,
+        *,
+        role: str | None = None,
     ) -> None:
         self._llm_client = llm_client
         self._trace = trace
+        self._role = role
         self._model_name = (
             model_name
             if model_name is not None
@@ -130,6 +136,8 @@ class TracedLLM:
     ) -> LLMResponse:
         started = perf_counter()
         event = Event(kind="llm_client", name=self._model_name)
+        if self._role is not None:
+            event.data["role"] = self._role
 
         try:
             if tool_options.get("tools") is None:
@@ -146,7 +154,7 @@ class TracedLLM:
             return response
         except Exception as exc:
             event.status = "error"
-            event.data = {"error": str(exc), "type": type(exc).__name__}
+            event.data.update(error=str(exc), type=type(exc).__name__)
             raise
         finally:
             event.ms = round((perf_counter() - started) * 1000)

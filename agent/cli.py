@@ -67,6 +67,8 @@ def _safe_event(event: Event, tools: list[str]) -> dict:
                 data[key] = event.data[key]
         if isinstance(event.data.get("changed"), bool):
             data["changed"] = event.data["changed"]
+    if event.kind == "llm_client" and event.data.get("role") == "skill":
+        data["role"] = "skill"
     if event.kind == "tool" and name not in tools and name not in ("limit", "invalid_call"):
         name = "unknown_tool"
     return {
@@ -161,6 +163,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--check-config", action="store_true", help="Проверить конфиг без API.")
     parser.add_argument("--provider", choices=("openrouter", "aicrew"), default="openrouter")
     parser.add_argument("--model", help="Идентификатор модели у выбранного провайдера.")
+    parser.add_argument("--analysis-model", help="Отдельная модель для вызовов скилов.")
     parser.add_argument(
         "--timeout",
         type=_positive_timeout,
@@ -184,6 +187,10 @@ def main(argv: list[str] | None = None) -> int:
         config = load_config(args.config)
         if args.provider == "aicrew" and config.tools:
             raise ConfigError("AICrew не поддерживает вызов инструментов.")
+        if args.analysis_model is not None and (
+            not args.analysis_model.strip() or not config.skills
+        ):
+            raise ConfigError("--analysis-model требует имя модели и конфиг со скилом.")
 
         if args.check_config:
             build_agent(config, llm_client=FakeLLM([]), workspace=args.workspace)
@@ -203,7 +210,20 @@ def main(argv: list[str] | None = None) -> int:
             cache_dir=cache_dir,
             enabled=not args.no_cache,
         )
-        agent = build_agent(config, llm_client=llm_client, workspace=args.workspace)
+        skill_llm_client = None
+        if args.analysis_model and args.analysis_model != args.model:
+            skill_llm_client = CachedLLM(
+                client=client_class(model_name=args.analysis_model, timeout=args.timeout),
+                model=args.analysis_model,
+                cache_dir=cache_dir,
+                enabled=not args.no_cache,
+            )
+        agent = build_agent(
+            config,
+            llm_client=llm_client,
+            skill_llm_client=skill_llm_client,
+            workspace=args.workspace,
+        )
 
         try:
             trace_file = args.trace_file.open("a", encoding="utf-8") if args.trace_file else None

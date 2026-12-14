@@ -71,13 +71,15 @@ def _parse(raw: str) -> Analysis:
 
 
 def analyze(turn: Turn, request: str) -> Analysis:
+    history = turn.history
+    if history and history[0] == {"role": "user", "content": request}:
+        # The opening message is already included as request.
+        history = history[1:]
     messages = [
         {"role": "system", "content": PROMPT.read_text(encoding="utf-8")},
         {
             "role": "user",
-            "content": json.dumps(
-                {"request": request, "history": turn.history}, ensure_ascii=False
-            ),
+            "content": json.dumps({"request": request, "history": history}, ensure_ascii=False),
         },
     ]
     response = turn.llm_client.complete(messages, json_schema=SCHEMA)
