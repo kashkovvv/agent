@@ -48,6 +48,9 @@ class Agent(AgentProtocol):
                 notes=notes,
                 state=skill_state,
                 trace=self.trace,
+                fallback_llm_client=self._llm_client
+                if self._skill_llm_client is not self._llm_client
+                else None,
             )
             skill_turns.append((skill, turn))
             decision = self._run_before(skill, turn)

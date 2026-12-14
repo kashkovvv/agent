@@ -62,6 +62,7 @@ class Turn:
     notes: list[str]
     state: dict
     trace: list[Event]
+    fallback_llm_client: LLMClient | None = None
 
 
 @dataclass

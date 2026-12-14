@@ -383,3 +383,20 @@ def test_compatible_endpoint_reads_dotenv_and_respects_exported_settings(
     request = sdk.chat.completions.create.call_args.kwargs
     assert request["response_format"]["type"] == "json_schema"
     assert "extra_body" not in request
+
+
+def test_openrouter_can_disable_reasoning_without_dropping_schema(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    sdk = Mock()
+    sdk.chat.completions.create.return_value = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="{}"))], usage=None
+    )
+    monkeypatch.setattr("agent.llm.OpenAI", Mock(return_value=sdk))
+    llm_client = OpenAICompatLLM("model", disable_reasoning=True)
+    llm_client.complete([{"role": "user", "content": "Ответь"}], json_schema={"type": "object"})
+    assert sdk.chat.completions.create.call_args.kwargs["extra_body"] == {
+        "provider": {"require_parameters": True},
+        "reasoning": {"enabled": False},
+    }

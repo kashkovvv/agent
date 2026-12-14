@@ -71,6 +71,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--provider", choices=("openrouter", "aicrew"), default="openrouter")
     parser.add_argument("--analysis-model", help="Отдельная модель анализа для clarification.")
     parser.add_argument(
+        "--analysis-no-reasoning",
+        action="store_true",
+        help="Отключить расширенные рассуждения анализа в OpenRouter.",
+    )
+    parser.add_argument(
         "--configs",
         nargs="+",
         choices=["bare", "prompt_only", "clarification"],
@@ -91,6 +96,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--analysis-model должен содержать имя модели")
     if args.analysis_model and "clarification" not in args.configs:
         parser.error("--analysis-model требует вариант clarification")
+    if args.analysis_no_reasoning and (
+        args.provider != "openrouter" or "clarification" not in args.configs
+    ):
+        parser.error("--analysis-no-reasoning требует OpenRouter и вариант clarification")
 
     judge_model = args.judge_model or args.models[0]
     simulator_model = args.simulator_model or judge_model
@@ -112,13 +121,30 @@ def main(argv: list[str] | None = None) -> int:
             )
             for name in dict.fromkeys([*args.models, judge_model, simulator_model])
         }
-        if args.analysis_model and args.analysis_model not in clients:
+        if (
+            args.analysis_model
+            and not args.analysis_no_reasoning
+            and args.analysis_model not in clients
+        ):
             clients[args.analysis_model] = CachedLLM(
                 client_class(args.analysis_model),
                 args.analysis_model,
                 cache_dir=cache_dir,
                 enabled=not args.no_cache,
             )
+        analysis_clients = clients
+        if args.analysis_no_reasoning:
+            analysis_clients = {
+                name: CachedLLM(
+                    OpenAICompatLLM(name, disable_reasoning=True),
+                    name,
+                    cache_dir=cache_dir / "analysis-no-reasoning",
+                    enabled=not args.no_cache,
+                )
+                for name in dict.fromkeys(
+                    [args.analysis_model] if args.analysis_model else args.models
+                )
+            }
         directory = args.results_dir / datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
         directory.mkdir(parents=True)
         print(f"Результаты: {directory}", flush=True)
@@ -131,9 +157,9 @@ def main(argv: list[str] | None = None) -> int:
                             print(
                                 f"{model} / {config.name} / {case.id} / повтор {repeat}", flush=True
                             )
-                            analysis_model = (
-                                args.analysis_model if config.name == "clarification" else None
-                            )
+                            analyze = config.name == "clarification"
+                            analysis_model = (args.analysis_model or model) if analyze else None
+                            quiet_analysis = analyze and args.analysis_no_reasoning
                             result, record = run_case(
                                 case,
                                 config,
@@ -141,8 +167,8 @@ def main(argv: list[str] | None = None) -> int:
                                 clients[model],
                                 clients[simulator_model],
                                 clients[judge_model],
-                                analysis_llm=clients[analysis_model]
-                                if analysis_model and analysis_model != model
+                                analysis_llm=analysis_clients[analysis_model]
+                                if analysis_model and (analysis_model != model or quiet_analysis)
                                 else None,
                             )
                             record.update(
@@ -150,9 +176,8 @@ def main(argv: list[str] | None = None) -> int:
                                 simulator_model=simulator_model,
                                 judge_model=judge_model,
                                 cache_enabled=not args.no_cache,
-                                analysis_model=(analysis_model or model)
-                                if config.name == "clarification"
-                                else None,
+                                analysis_model=analysis_model,
+                                analysis_no_reasoning=quiet_analysis,
                                 provider=args.provider,
                             )
                             runs.write(json.dumps(record, ensure_ascii=False) + "\n")

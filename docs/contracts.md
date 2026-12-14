@@ -91,6 +91,7 @@ class Turn:
     notes: list[str]
     state: dict
     trace: list[Event]
+    fallback_llm_client: LLMClient | None = None
 
 @dataclass
 class Reply:
@@ -118,6 +119,7 @@ class Skill:
 | `notes` | список заметок для модели. Скил добавляет сюда строки, агент вставляет их в системный промпт этого хода |
 | `state` | словарь, в котором скил хранит свои данные между ходами одного диалога. У каждого скила свой словарь, чужие данные скил не видит |
 | `trace` | журнал событий диалога |
+| `fallback_llm_client` | основная модель для одного повторного структурированного анализа, если используется отдельная модель скила |
 
 Хук `before` должен вернуть одно из двух:
 
@@ -133,7 +135,8 @@ class Skill:
 ```python
 class Agent(AgentProtocol):
     def __init__(self, llm_client: LLMClient, system_prompt: str, skills: Sequence[Skill] = (),
-                 *, tools: Sequence[Tool] | None = None, workspace: str | Path = ".",
+                 *, skill_llm_client: LLMClient | None = None,
+                 tools: Sequence[Tool] | None = None, workspace: str | Path = ".",
                  max_tool_calls: int = DEFAULT_MAX_TOOL_CALLS): ...
     def send(self, text: str) -> str: ...
     history: list[Message]

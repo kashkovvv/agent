@@ -124,3 +124,43 @@ def test_runner_routes_analysis_to_dedicated_aicrew_model(tmp_path, monkeypatch)
     assert row["trace"][0]["data"]["role"] == "skill"
     assert models["reader"].calls[0].json_schema is not None
     assert models["writer"].calls[0].json_schema is None
+
+
+def test_runner_keeps_generation_separate_from_analysis_without_reasoning(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    models = {
+        "writer": FakeLLM([CODE]),
+        "judge": FakeLLM([VERDICT]),
+    }
+    analyst = FakeLLM(['{"summary":"Развернуть строку","details":[],"stop_questions":false}'])
+
+    def client(name, *, disable_reasoning=False):
+        if disable_reasoning:
+            assert name == "writer"
+            return analyst
+        return models[name]
+
+    monkeypatch.setattr(run, "OpenAICompatLLM", client)
+    assert (
+        run.main(
+            [
+                "--models",
+                "writer",
+                "--analysis-no-reasoning",
+                "--configs",
+                "clarification",
+                "--judge-model",
+                "judge",
+                "--cases",
+                "D1",
+            ]
+        )
+        == 0
+    )
+    (directory,) = (tmp_path / "evals/results").iterdir()
+    row = json.loads((directory / "runs.jsonl").read_text())
+    assert row["analysis_model"] == "writer"
+    assert row["analysis_no_reasoning"] is True
+    assert analyst.calls[0].json_schema is not None
+    assert models["writer"].calls[0].json_schema is None
+    assert len(list((tmp_path / "evals/cache/analysis-no-reasoning").glob("*.json"))) == 1

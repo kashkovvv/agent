@@ -62,7 +62,10 @@ def _safe_event(event: Event, tools: list[str]) -> dict:
     data = {}
     name = event.name
     if event.kind == "skill":
-        for key, allowed in (("hook", ("before", "after")), ("decision", ("continue", "reply"))):
+        for key, allowed in (
+            ("hook", ("before", "after")),
+            ("decision", ("continue", "reply", "fallback")),
+        ):
             if event.data.get(key) in allowed:
                 data[key] = event.data[key]
         if isinstance(event.data.get("changed"), bool):
@@ -165,6 +168,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", help="Идентификатор модели у выбранного провайдера.")
     parser.add_argument("--analysis-model", help="Отдельная модель для вызовов скилов.")
     parser.add_argument(
+        "--analysis-no-reasoning",
+        action="store_true",
+        help="Отключить расширенные рассуждения при анализе через OpenRouter.",
+    )
+    parser.add_argument(
         "--timeout",
         type=_positive_timeout,
         metavar="SECONDS",
@@ -191,6 +199,8 @@ def main(argv: list[str] | None = None) -> int:
             not args.analysis_model.strip() or not config.skills
         ):
             raise ConfigError("--analysis-model требует имя модели и конфиг со скилом.")
+        if args.analysis_no_reasoning and (args.provider != "openrouter" or not config.skills):
+            raise ConfigError("--analysis-no-reasoning требует OpenRouter и конфиг со скилом.")
 
         if args.check_config:
             build_agent(config, llm_client=FakeLLM([]), workspace=args.workspace)
@@ -211,10 +221,20 @@ def main(argv: list[str] | None = None) -> int:
             enabled=not args.no_cache,
         )
         skill_llm_client = None
-        if args.analysis_model and args.analysis_model != args.model:
+        analysis_model = args.analysis_model or args.model
+        if args.analysis_no_reasoning:
             skill_llm_client = CachedLLM(
-                client=client_class(model_name=args.analysis_model, timeout=args.timeout),
-                model=args.analysis_model,
+                client=OpenAICompatLLM(
+                    model_name=analysis_model, timeout=args.timeout, disable_reasoning=True
+                ),
+                model=analysis_model,
+                cache_dir=cache_dir / "analysis-no-reasoning",
+                enabled=not args.no_cache,
+            )
+        elif analysis_model != args.model:
+            skill_llm_client = CachedLLM(
+                client=client_class(model_name=analysis_model, timeout=args.timeout),
+                model=analysis_model,
                 cache_dir=cache_dir,
                 enabled=not args.no_cache,
             )

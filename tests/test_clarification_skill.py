@@ -178,3 +178,16 @@ def test_partial_assumptions_section_keeps_extra_choices_and_repairs_omission():
     assert agent.send("Сортировка") == final.replace(
         "### Допущения\n", "### Допущения\n- Вернуть новый список\n"
     )
+
+
+def test_invalid_fast_analysis_goes_to_primary_model_once():
+    primary = FakeLLM([analysis(), CODE])
+    fast = FakeLLM(["bad JSON"])
+    agent = build_agent("clarification", primary, skill_llm_client=fast)
+
+    assert agent.send("Напиши код") == CODE
+    assert len(fast.calls) == 1
+    assert len(primary.calls) == 2
+    assert primary.calls[0].json_schema == SCHEMA
+    assert primary.calls[1].json_schema is None
+    assert any(event.data.get("decision") == "fallback" for event in agent.trace)

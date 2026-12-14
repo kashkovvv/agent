@@ -177,13 +177,21 @@ def _structured_response_format(json_schema: dict) -> ResponseFormatJSONSchema:
 
 class OpenAICompatLLM:
     def __init__(
-        self, model_name: str, *, timeout: float | None = None, client: OpenAI | None = None
+        self,
+        model_name: str,
+        *,
+        timeout: float | None = None,
+        client: OpenAI | None = None,
+        disable_reasoning: bool = False,
     ) -> None:
         self.model = model_name
         settings = _api_settings()
         base_url = (settings.get("OPENAI_BASE_URL") or "").strip() or OPENROUTER_URL
         hostname = client.base_url.host if client is not None else urlsplit(base_url).hostname
         self._is_openrouter = hostname == "openrouter.ai"
+        if disable_reasoning and not self._is_openrouter:
+            raise ValueError("Отключение рассуждений доступно только через OpenRouter")
+        self._disable_reasoning = disable_reasoning
         key_name = OPENROUTER_KEY if self._is_openrouter else "OPENAI_API_KEY"
         self._sdk_client = _create_sdk(base_url, key_name, client, timeout, settings)
 
@@ -205,6 +213,8 @@ class OpenAICompatLLM:
             options["tool_choice"] = cast(ChatCompletionToolChoiceOptionParam, tool_choice)
         if self._is_openrouter and (json_schema is not None or tools):
             options["extra_body"] = {"provider": {"require_parameters": True}}
+        if self._disable_reasoning:
+            options.setdefault("extra_body", {})["reasoning"] = {"enabled": False}
 
         completion = self._sdk_client.chat.completions.create(
             model=self.model,
