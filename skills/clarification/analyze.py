@@ -77,11 +77,14 @@ def analyze(turn: Turn, request: str) -> Analysis:
     if history and history[0] == {"role": "user", "content": request}:
         # The opening message is already included as request.
         history = history[1:]
+    context = {"request": request, "history": history}
+    if turn.state.get("previous_task"):
+        context["previous_task"] = turn.state["previous_task"]
     messages = [
         {"role": "system", "content": PROMPT.read_text(encoding="utf-8")},
         {
             "role": "user",
-            "content": json.dumps({"request": request, "history": history}, ensure_ascii=False),
+            "content": json.dumps(context, ensure_ascii=False),
         },
     ]
     try:

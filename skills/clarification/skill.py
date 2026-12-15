@@ -11,6 +11,7 @@ from skills.clarification.priority import select_questions
 @dataclass
 class Dialogue:
     request: str
+    summary: str = ""
     asked: int = 0
     pending: list[str] = field(default_factory=list)
     answers: list[str] = field(default_factory=list)
@@ -35,6 +36,7 @@ class ClarificationSkill(Skill):
             turn.notes.extend(state.confirmation_notes)
             return Continue()
         result = analyze(turn, state.request)
+        state.summary = result.summary
         if state.pending:
             state.answers.append("\n".join([*state.pending, turn.user_text]))
             state.pending.clear()
@@ -53,10 +55,17 @@ class ClarificationSkill(Skill):
 
         state.assumptions = list(dict.fromkeys(d.assumption for d in result.details))
         notes = [
-            result.summary,
+            f"Черновая формулировка задачи: {result.summary}",
             *state.answers,
             "Дай решение и перечисли самостоятельно принятые решения в блоке «Допущения».",
         ]
+        if turn.state.get("previous_task"):
+            notes.append(
+                "Сверь формулировку с перепиской. Приоритет у сообщений пользователя. "
+                "Если он меняет только язык или формат, сохрани предмет предыдущей задачи. "
+                "При явной смене темы решай новую задачу. Если цель неясна, "
+                "обозначь, чего не хватает, вместо произвольного примера."
+            )
         if state.assumptions:
             notes.append(
                 "Прими и перечисли в блоке «Допущения»:\n"
@@ -75,6 +84,10 @@ class ClarificationSkill(Skill):
 
     def after(self, turn: Turn, reply: str) -> str:
         state: Dialogue | None = turn.state.pop("dialogue", None)
+        if state and state.summary:
+            turn.state["previous_task"] = state.summary
+        else:
+            turn.state.pop("previous_task", None)
         if not state or not state.assumptions:
             return reply
 
