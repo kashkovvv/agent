@@ -146,7 +146,7 @@ class Composer(TextArea):
 class AgentApp(App):
     TITLE = "Agent"
     BINDINGS: ClassVar = [
-        ("ctrl+s", "start", "Диалог"),
+        ("ctrl+s", "start", "Начать"),
         ("ctrl+n", "reset", "Новый диалог"),
         ("f2", "settings", "Настройки"),
         ("ctrl+q", "quit", "Выход"),
@@ -452,9 +452,15 @@ class AgentApp(App):
         except (ValueError, OSError) as exc:
             self.notify(str(exc), severity="error")
 
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action == "start":
+            return self.query_one("#settings").display
+        return super().check_action(action, parameters)
+
     def show_chat(self, chat: bool) -> None:
         for key in ("settings", "title", "log", "compose", "status"):
             self.query_one("#" + key).display = chat == (key != "settings")
+        self.refresh_bindings()
         if chat:
             self.query_one("#message").focus()
         else:
@@ -464,6 +470,9 @@ class AgentApp(App):
     async def action_start(self) -> None:
         if not self.query_one("#settings").display:
             return
+        await self.start_session()
+
+    async def start_session(self) -> None:
         try:
             args = self.arguments()
             direct = self.checked("direct")
@@ -485,8 +494,10 @@ class AgentApp(App):
             )
         except (ValueError, OSError) as exc:
             self.notify(str(exc), severity="error")
+            self.show_chat(False)
             return
         self.show_chat(True)
+        self.query_one(Composer).clear()
         self.query_one("#log", RichLog).clear()
         title = Text(" ▞▞ AGENT ", style="bold #110a1c on #c29aff")
         for arg in args:
@@ -607,8 +618,8 @@ class AgentApp(App):
         self.query_one(Composer).clear()
 
     async def action_reset(self) -> None:
-        await self.action_settings()
-        await self.action_start()
+        await self.stop_session()
+        await self.start_session()
 
 
 def main() -> None:

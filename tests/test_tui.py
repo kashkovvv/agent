@@ -161,3 +161,26 @@ def test_pixel_controls_have_space_and_centered_start() -> None:
             assert app.query_one("#timeout").has_focus
 
     asyncio.run(run())
+
+
+def test_reset_stays_in_chat(monkeypatch) -> None:
+    from unittest.mock import Mock
+
+    async def run() -> None:
+        app = AgentApp()
+        async with app.run_test() as pilot:
+            await pilot.press("ctrl+s")
+            first = app.process
+            assert first is not None
+            await pilot.press("ctrl+s")
+            assert app.process is first
+            transitions = Mock(wraps=app.show_chat)
+            monkeypatch.setattr(app, "show_chat", transitions)
+            await pilot.press("a", "ctrl+n")
+            transitions.assert_called_once_with(True)
+            assert first.returncode is not None
+            assert app.process is not None and app.process is not first
+            assert app.query_one(Composer).text == ""
+            assert app.query_one(Composer).has_focus
+
+    asyncio.run(run())
