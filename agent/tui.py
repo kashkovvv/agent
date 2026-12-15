@@ -29,6 +29,49 @@ from textual.widgets import (
 from agent.config import load_config
 from agent.menu import MODELS, PROXY_VARIABLES
 
+# Two square pixels per terminal cell, top and bottom respectively.
+_CAT = (
+    "                      ",
+    "   LL        LL    W  ",
+    "   LPL      LPL   WWW ",
+    "   LPPVVVVVVPPV    W  ",
+    "  LVVVVVVVVVVVVS      ",
+    "  LVVDDDDDDDDVVS   LL ",
+    "  LVDDWWDDWWDDVS  LV  ",
+    "  VSDDEEDDEEDVVS LVVV ",
+    "   VSPPDPPDPPSV    VS ",
+    "    SSSVVVVSSS    VS  ",
+    "     VVLWWLVVV   VS   ",
+    "     VVVLLVVVVVSVS    ",
+    "    LLLVSSVLLLSSS     ",
+    "                      ",
+)
+_PIXELS = {
+    " ": "#0c0911",
+    "D": "#190d2c",
+    "S": "#7440bb",
+    "V": "#9f62ee",
+    "L": "#d3abff",
+    "P": "#ff9ed7",
+    "W": "#fffaff",
+    "E": "#78efff",
+}
+
+
+def pixel_cat(blink: bool = False) -> Text:
+    sprite = Text(no_wrap=True)
+    for row in range(0, len(_CAT), 2):
+        if row:
+            sprite.append("\n")
+        top, bottom = _CAT[row : row + 2]
+        if blink and row == 2:
+            top = top.replace("WWW", " W ")
+        if blink and row == 6:
+            top = top.replace("W", "D")
+        for a, b in zip(top, bottom, strict=True):
+            sprite.append("▀", style=f"{_PIXELS[a]} on {_PIXELS[b]}")
+    return sprite
+
 
 class Composer(TextArea):
     def on_key(self, event: events.Key) -> None:
@@ -59,62 +102,65 @@ class AgentApp(App):
     ]
     ENABLE_COMMAND_PALETTE = False
     CSS = """
-    Screen { background: #1b1b26; color: #d3d5eb; }
-    #settings, #log { padding: 1 2; scrollbar-color: #656581; scrollbar-size: 1 1; }
+    Screen { background: #0c0911; color: #ece7fa; }
+    #settings, #log { padding: 1 2; scrollbar-color: #7957a3; scrollbar-size: 1 1; }
     #welcome {
-        width: 100%; max-width: 84; height: 9; border: round #df805b;
-        border-title-color: #f3946d; border-title-style: bold; padding: 1 2;
+        width: 100%; max-width: 84; height: 9; border: solid #9767df;
+        border-title-color: #d4adff; border-title-style: bold; padding: 0 2;
     }
-    #mascot { width: 24; text-align: center; color: #ef906a; }
+    #mascot { width: 24; height: 7; }
     #summary {
-        width: 1fr; height: 5; border-left: solid #8a5548; padding-left: 3;
-        color: #babedb; text-wrap: nowrap; text-overflow: ellipsis;
+        width: 1fr; height: 5; margin-top: 1; border-left: solid #65428d; padding-left: 3;
+        color: #d5cce6; text-wrap: nowrap; text-overflow: ellipsis;
     }
     .narrow #mascot { display: none; }
     .narrow #summary { border: none; padding: 0; }
     .short #welcome { display: none; }
-    #title { color: #f3946d; padding: 1 2 0 2; text-style: bold; height: 2; }
-    Label { color: #b6bad7; margin-top: 1; }
+    #title { color: #d4adff; padding: 1 2 0 2; text-style: bold; height: 2; }
+    Label { color: #d3c7e8; margin-top: 1; }
     Select, Input { width: 100%; max-width: 84; height: 1; }
     Select > SelectCurrent, Input {
-        border: none; background: #292a39; color: #e3e3ed; padding: 0 1; height: 1;
+        border: none; background: #21182f; color: #f3edff; padding: 0 1; height: 1;
     }
     Select:focus > SelectCurrent, Input:focus {
-        border: none; background: #393444; color: #ffaf87; text-style: bold;
+        border: none; background: #492c70; color: #f5eaff; text-style: bold;
     }
-    SelectOverlay { background: #242432; border: round #c47759; }
-    SelectOverlay > .option-list--option-highlighted { background: #493938; color: #ffbb99; }
+    SelectOverlay { background: #171020; border: solid #b281fa; }
+    SelectOverlay > .option-list--option-highlighted { background: #563584; color: #ffffff; }
     Checkbox, Checkbox:focus {
-        width: auto; border: none; background: transparent; padding: 0; color: #c4c6df;
+        width: auto; border: none; background: transparent; padding: 0; color: #e4dcf4;
     }
-    Checkbox:focus, CollapsibleTitle:focus { background: #383443; color: #ffb18e; }
-    Checkbox > .toggle--button { color: #a7a9be; background: #292a39; }
-    Checkbox.-on > .toggle--button { color: #ff986e; }
+    Checkbox:focus, CollapsibleTitle:focus { background: #41285e; color: #f7edff; }
+    Checkbox > .toggle--button { color: #c1b0d7; background: #21182f; }
+    Checkbox.-on > .toggle--button { color: #cf9bff; }
     #trace { margin-top: 1; }
     Collapsible { border: none; background: transparent; padding: 0; margin-top: 1; }
-    CollapsibleTitle { color: #c2c5e1; }
+    CollapsibleTitle { color: #ded2f4; }
     #actions { height: 1; margin-top: 1; }
     .short #settings { padding: 0 2; }
     .short #settings > Label:first-of-type { margin-top: 0; }
     Button, Button:focus {
         height: 1; border: none; margin-right: 2; min-width: 0; padding: 0 1;
-        background: #303042; color: #d6d7ef;
+        background: #302144; color: #ece3ff;
     }
-    #start { background: #eb926a; color: #1b1b26; }
+    #start { background: #c29aff; color: #0c0911; }
     Button:hover, Button:focus, #start:focus, #start:hover {
-        background: #ffc09d; color: #1b1b26; text-style: bold;
+        background: #e1c7ff; color: #0c0911; text-style: bold;
     }
-    #log { background: #1b1b26; color: #c4c6df; }
-    #status { color: #ed986f; padding: 0 2; }
+    #log { background: #0c0911; color: #e4dcf4; }
+    #status { color: #c9a6ff; padding: 0 2; }
     #compose {
-        height: 5; margin: 0 2; border-top: solid #787eab; border-bottom: solid #787eab;
+        height: 5; margin: 0 2; border-top: solid #885bbd; border-bottom: solid #885bbd;
     }
-    #chevron { width: 2; color: #ef9874; text-style: bold; }
-    #message, #message:focus { border: none; background: #1b1b26; padding: 0; width: 1fr; }
-    #send { margin: 0; color: #ffaf87; }
-    Footer, FooterKey { background: #1b1b26; color: #a0a4bc; }
+    #chevron { width: 2; color: #d5abff; text-style: bold; }
+    #message, #message:focus { border: none; background: #0c0911; padding: 0; width: 1fr; }
+    #message .text-area--placeholder { color: #b6a7cd; }
+    #message .text-area--cursor { background: #d6afff; color: #0c0911; }
+    #send:focus, #send:hover { color: #0c0911; }
+    #send { margin: 0; color: #f5eaff; }
+    Footer, FooterKey { background: #0c0911; color: #b5a8c9; }
     Footer { padding-left: 1; }
-    FooterKey > .footer-key--key { background: #1b1b26; color: #ef9974; }
+    FooterKey > .footer-key--key { background: #0c0911; color: #c89dff; }
     .hidden { display: none; }
     """
 
@@ -126,7 +172,7 @@ class AgentApp(App):
         yield Static("", id="title", markup=False, classes="hidden")
         with VerticalScroll(id="settings"):
             with Horizontal(id="welcome"):
-                yield Static("  ▄   ▄  \n ▟█████▙ \n █ ▪ ▪ █ \n ▀█▀▀▀█▀ \n  ▀   ▀  ", id="mascot")
+                yield Static(pixel_cat(), id="mascot")
                 yield Static(id="summary", markup=False)
             yield Label("Провайдер")
             yield Select(
@@ -184,6 +230,7 @@ class AgentApp(App):
 
     def on_mount(self) -> None:
         self.query_one("#welcome").border_title = "Agent  /  Новый диалог"
+        self.set_interval(4.5, self.blink)
         self.set_interval(0.12, self.tick)
         self.models()
 
@@ -220,8 +267,8 @@ class AgentApp(App):
         directory = str(location)
         if location.is_relative_to(Path.home()):
             directory = "~/" + str(location.relative_to(Path.home()))
-        summary = Text("Настройки сеанса\n", style="bold #ef986f")
-        summary.append(directory + "\n\n", style="not bold #a0a4bc")
+        summary = Text("Настройки сеанса\n", style="bold #cfabff")
+        summary.append(directory + "\n\n", style="not bold #b5a8c9")
         summary.append(
             {
                 "clarification": "Скил уточнит недостающие требования.",
@@ -229,9 +276,9 @@ class AgentApp(App):
                 "bare": "Запрос сразу получит модель ответа.",
                 "custom": "Параметры будут загружены из YAML.",
             }[config],
-            style="not bold #d1d3eb",
+            style="not bold #e5dcfa",
         )
-        summary.append("\nTab  выбор поля   ·   Ctrl+S  начать", style="not bold #a0a4bc")
+        summary.append("\nTab  выбор поля   ·   Ctrl+S  начать", style="not bold #b5a8c9")
         self.query_one("#summary", Static).update(summary)
         skills = config in ("clarification", "custom")
         self.query_one("#path").display = config == "custom"
@@ -354,10 +401,10 @@ class AgentApp(App):
                 log.write(Text(line.decode(errors="replace").strip(), style="salmon1"))
                 continue
             if frame["reply"]:
-                log.write(Text("\n● Агент", style="bold #ef986f"))
+                log.write(Text("\n● Агент", style="bold #cfabff"))
                 log.write(Markdown(frame["reply"], code_theme="monokai"))
             if frame["trace"]:
-                log.write(Text(frame["trace"], style="#999db7"))
+                log.write(Text(frame["trace"], style="#b7a5cd"))
             if frame["error"]:
                 log.write(Text(frame["error"], style="salmon1"))
             self.started = None
@@ -365,6 +412,12 @@ class AgentApp(App):
         if generation == self.generation:
             self.started = None
             self.query_one("#status", Static).update("Сеанс завершён · Ctrl+N начать заново")
+
+    def blink(self) -> None:
+        mascot = self.query_one("#mascot", Static)
+        if self.query_one("#settings").display and mascot.region.width:
+            mascot.update(pixel_cat(blink=True))
+            self.set_timer(0.16, lambda: mascot.update(pixel_cat()))
 
     def tick(self) -> None:
         if self.started is not None:
@@ -385,7 +438,7 @@ class AgentApp(App):
         proc.stdin.write((json.dumps(text) + "\n").encode())
         self.started = monotonic()
         self.tick()
-        self.query_one("#log", RichLog).write(Text("\n❯ " + text, style="bold #ebebf4 on #333342"))
+        self.query_one("#log", RichLog).write(Text("\n❯ " + text, style="bold #f9f3ff on #332148"))
         self.query_one(Composer).clear()
         self.query_one("#message").focus()
 
