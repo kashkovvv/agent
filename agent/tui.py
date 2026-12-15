@@ -258,6 +258,8 @@ class AgentApp(App):
     }
     Select .arrow { width: 2; color: #d3abff; }
     SelectOverlay { background: #171020; border: solid #9264ca; padding: 0 1; }
+    /* Give the overlay its own hover target so Textual stops at the menu. */
+    SelectOverlay:hover { border: solid #c29aff; }
     Toast { background: #21182f; color: #f3edff; border-left: thick #bf98ff; }
     Tooltip { background: #302144; color: #f3edff; }
     SelectOverlay > .option-list--option-highlighted { background: #563584; color: #ffffff; }

@@ -228,3 +228,25 @@ def test_history_arrows_restore_draft_and_respect_multiline_input() -> None:
             assert not editor.sent
 
     asyncio.run(run())
+
+
+def test_model_menu_intercepts_hover_and_click_above_yaml_button(monkeypatch) -> None:
+    from unittest.mock import Mock
+
+    async def run() -> None:
+        app = AgentApp()
+        async with app.run_test(size=(172, 44)) as pilot:
+            button = app.query_one("#check", Button)
+            press = Mock(wraps=button.press)
+            monkeypatch.setattr(button, "press", press)
+            await pilot.click("#analysis", offset=(2, 1))
+            menu = app.query_one("#analysis SelectOverlay")
+            point = (menu.region.x + 4, button.region.y + 1)
+            assert menu.region.contains(*point) and button.region.contains(*point)
+            await pilot.hover(offset=point)
+            assert not button.mouse_hover
+            await pilot.click(offset=point)
+            assert app.choice("analysis") == "minimax-m3.1-flash"
+            press.assert_not_called()
+
+    asyncio.run(run())
