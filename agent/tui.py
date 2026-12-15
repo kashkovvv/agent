@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+from math import cos, tau
 from pathlib import Path
 from time import monotonic
 from typing import ClassVar
@@ -76,6 +77,29 @@ def pixel_cat(blink: bool = False) -> Text:
         for a, b in zip(top, bottom, strict=True):
             sprite.append("▀", style=f"{_PIXELS[a]} on {_PIXELS[b]}")
     return sprite
+
+
+def thinking_frame(elapsed: float) -> Text:
+    """A travelling crest with a softer second ripple, driven by the session clock."""
+    colors = (
+        "#7854ad",
+        "#9064cf",
+        "#a779ea",
+        "#bb8bff",
+        "#cda4ff",
+        "#dac0ff",
+        "#ade2ef",
+        "#82f5db",
+    )
+    wave = Text(no_wrap=True)
+    for column in range(15):
+        phase = tau * (column / 15 - elapsed / 2.4)
+        height = 0.5 + 0.32 * cos(phase) + 0.18 * cos(3 * phase)
+        level = round(7 * height)
+        wave.append("▁▂▃▄▅▆▇█"[level], style=colors[level])
+    wave.append("  Думаю…", style="bold #dfc7ff")
+    wave.append(f"  {elapsed:6.1f} с", style="#b6a8cc")
+    return wave
 
 
 class PixelSwitch(Checkbox):
@@ -338,7 +362,7 @@ class AgentApp(App):
     def on_mount(self) -> None:
         self.set_interval(4.5, self.blink)
         self.status_line = self.query_one("#status", Static)
-        self.set_interval(0.12, self.tick)
+        self.set_interval(1 / 20, self.tick)
         self.models()
 
     def choice(self, key: str) -> str:
@@ -568,10 +592,7 @@ class AgentApp(App):
 
     def tick(self) -> None:
         if self.started is not None:
-            elapsed = monotonic() - self.started
-            position = abs(int(elapsed * 8) % 16 - 8)
-            bar = "░" * position + "▓██▓" + "░" * (8 - position)
-            self.status_line.update(f"{bar}  Думаю…  {elapsed:.1f} с")
+            self.status_line.update(thinking_frame(monotonic() - self.started))
 
     @on(Button.Pressed, "#send")
     async def send_message(self) -> None:

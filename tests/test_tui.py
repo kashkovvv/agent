@@ -139,7 +139,7 @@ def test_pixel_switch_and_wait_indicator() -> None:
             app.started = monotonic()
             app.tick()
             await pilot.pause()
-            assert any("▓██▓" in row.text for row in app.screen._compositor.render_strips())
+            assert any("Думаю…" in row.text for row in app.screen._compositor.render_strips())
 
     asyncio.run(run())
 
@@ -193,3 +193,13 @@ def test_reset_stays_in_chat(monkeypatch) -> None:
             assert app.query_one(Composer).has_focus
 
     asyncio.run(run())
+
+
+def test_thinking_wave_moves_without_shifting_the_timer() -> None:
+    from agent.tui import thinking_frame
+
+    frames = [thinking_frame(t).plain for t in (0, 0.6, 2.4, 99.9, 100.0)]
+    assert frames[0][:15] != frames[1][:15]
+    assert frames[0][:15] == frames[2][:15]
+    assert len({len(frame) for frame in frames}) == 1
+    assert frames[-1].endswith("100.0 с")
