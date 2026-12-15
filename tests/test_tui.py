@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 
 import pytest
-from textual.widgets import Checkbox, Input, RichLog, Select
+from textual.widgets import Button, Checkbox, Input, RichLog, Select
 
 from agent import cli
 from agent.llm import FakeLLM
@@ -150,10 +150,16 @@ def test_pixel_controls_have_space_and_centered_start() -> None:
         async with app.run_test(size=(184, 45)) as pilot:
             await pilot.pause()
             start = app.query_one("#start").region
-            assert start.height == 5 and abs(start.center[0] - 92) <= 1
+            assert start.height == 4 and abs(start.center[0] - 92) <= 1
             assert app.query_one("#check").region.bottom < start.y
             assert app.query_one("#trace").region.bottom < app.query_one("#direct").region.y
-            assert app.query_one("#provider-label").region.height == 3
+            assert app.query_one("#provider-label").region.height == 2
+            assert app.query_one("#provider").region.height == 3
+            for key in ("more", "check", "start"):
+                button = app.query_one("#" + key, Button)
+                lines = str(button.label).splitlines()
+                assert len(lines) == 2
+                assert all(len(line) <= button.content_size.width for line in lines)
             await pilot.click("#trace")
             assert not app.checked("trace")
             await pilot.click("#more")
@@ -170,6 +176,9 @@ def test_reset_stays_in_chat(monkeypatch) -> None:
         app = AgentApp()
         async with app.run_test() as pilot:
             await pilot.press("ctrl+s")
+            screen = "\n".join(line.text for line in app.screen._compositor.render_strips())
+            assert screen.lower().count("настройки") == 1
+            assert "Отправить" in screen
             first = app.process
             assert first is not None
             await pilot.press("ctrl+s")

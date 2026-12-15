@@ -86,7 +86,7 @@ class PixelSwitch(Checkbox):
         self.BUTTON_INNER = "░██" if self.value else "██░"
         if self.screen.has_class("pixel"):
             color = "#90e7e1" if self.value else "#b5a8c9"
-            knob = (" ▄▄▄▄ ", "▐░███▌", " ▀▀▀▀ ") if self.value else (" ▄▄▄▄ ", "▐███░▌", " ▀▀▀▀ ")
+            knob = ("⣴⠶⢶⣿⣦", "⠻⠶⠾⣿⠟") if self.value else ("⣴⣿⡶⠶⣦", "⠻⣿⠷⠶⠟")
             return Content.from_markup(
                 "\n".join(
                     f"[{color}]{icon}[/]  {line}"
@@ -104,7 +104,7 @@ class CopyableCode(CodeBlock):
             bold=True,
             meta={"copy_code": self.text.plain},
         )
-        yield Text(" ▐ Копировать код ", style=style)
+        yield Text(" Копировать код ", style=style)
         yield from super().__rich_console__(console, options)
 
 
@@ -156,12 +156,12 @@ class AgentApp(App):
     Screen { background: #0c0911; color: #ece7fa; }
     #settings, #log { padding: 1 2; scrollbar-color: #7957a3; scrollbar-size: 1 1; }
     #welcome {
-        width: 100%; max-width: 84; height: 9; border: heavy #9767df;
+        width: 100%; max-width: 84; height: 9; border: solid #9767df;
         border-title-color: #d4adff; border-title-style: bold; padding: 0 2;
     }
     #mascot { width: 24; height: 7; }
     #summary {
-        width: 1fr; height: 7; border-left: heavy #65428d; padding-left: 3;
+        width: 1fr; height: 7; border-left: solid #65428d; padding-left: 3;
         color: #d5cce6; text-wrap: nowrap; text-overflow: ellipsis;
     }
     .narrow #mascot { display: none; }
@@ -172,8 +172,8 @@ class AgentApp(App):
         text-wrap: nowrap; text-overflow: ellipsis;
     }
     #settings { align-horizontal: center; }
-    .pixel #utilities #more { width: 40; }
-    .pixel #switches { grid-rows: 3; }
+    .pixel #utilities #more { width: 32; }
+    .pixel #switches { grid-rows: 2; }
     #fields, #switches, #utilities, #advanced, #actions {
         width: 100%; max-width: 84; height: auto;
     }
@@ -186,13 +186,15 @@ class AgentApp(App):
     #utilities Button { margin: 0 1; width: 1fr; }
     #actions { align-horizontal: center; margin-top: 1; height: 3; }
     #start { width: 39; max-width: 100%; height: 3; margin: 0; }
-    .pixel #utilities, .pixel #utilities Button, .pixel PixelSwitch { height: 3; }
-    .pixel #actions, .pixel #start { height: 5; }
-    .pixel #start { padding: 1 3; width: 47; }
-    .pixel #fields, .pixel #switches, .pixel #utilities, .pixel #advanced, .pixel #actions, .pixel #welcome { max-width: 120; }
+    .pixel #utilities, .pixel #utilities Button, .pixel PixelSwitch { height: 2; }
+    .pixel #actions, .pixel #start { height: 4; }
+    .pixel #start { padding: 1 3; width: 35; }
+    .pixel #fields, .pixel #switches, .pixel #utilities, .pixel #advanced, .pixel #actions, .pixel #welcome { max-width: 96; }
     .pixel #fields { grid-gutter: 2 4; }
     .pixel #switches, .pixel #utilities { margin-top: 2; }
-    .pixel #fields Label, .pixel #advanced Label { height: 3; }
+    .pixel #fields Label, .pixel #advanced Label { height: 2; }
+    .pixel Select, .pixel Select > SelectCurrent { height: 3; }
+    .pixel Select > SelectCurrent { padding: 1 2; }
     .short #settings { padding: 0 2; }
     .short #fields { margin-top: 0; }
     PixelSwitch { width: 100%; }
@@ -203,8 +205,10 @@ class AgentApp(App):
     Select:focus > SelectCurrent, Input:focus {
         border: none; background: #553583; color: #ffffff; text-style: bold;
     }
-    Select .arrow { width: 3; color: #d3abff; }
-    SelectOverlay { background: #171020; border: heavy #b281fa; }
+    Select .arrow { width: 1; color: #d3abff; }
+    SelectOverlay { background: #171020; border: solid #9264ca; padding: 0 1; }
+    Toast { background: #21182f; color: #f3edff; border-left: thick #bf98ff; }
+    Tooltip { background: #302144; color: #f3edff; }
     SelectOverlay > .option-list--option-highlighted { background: #563584; color: #ffffff; }
     Checkbox, Checkbox:focus {
         width: 100%; border: none; background: transparent; padding: 0; color: #e4dcf4;
@@ -223,14 +227,13 @@ class AgentApp(App):
     #log { background: #0c0911; color: #e4dcf4; }
     #status { color: #d9c0ff; margin: 0 2; }
     #compose {
-        height: 5; margin: 0 2; border: heavy #885bbd; padding: 0 1;
+        height: 5; margin: 0 2; border: solid #885bbd; padding: 0 1;
     }
-    #chevron { width: 3; color: #90e7e1; text-style: bold; }
     #message, #message:focus { border: none; background: #0c0911; padding: 0; width: 1fr; }
     #message .text-area--placeholder { color: #b6a7cd; }
     #message .text-area--cursor { background: #d6afff; color: #0c0911; }
     #send:focus, #send:hover { color: #0c0911; }
-    #send { height: 3; width: 8; margin: 0; color: #0c0911; background: #c29aff; }
+    #send { height: 3; width: 13; margin: 0; color: #0c0911; background: #c29aff; }
     Footer, FooterKey { background: #0c0911; color: #b5a8c9; }
     Footer { padding-left: 1; }
     FooterKey > .footer-key--key { background: #0c0911; color: #c89dff; }
@@ -292,18 +295,17 @@ class AgentApp(App):
         yield RichLog(id="log", wrap=True, min_width=1, classes="hidden")
         yield Static("", id="status", classes="hidden", markup=False)
         with Horizontal(id="compose", classes="hidden"):
-            yield Static("▐▌", id="chevron")
             yield Composer(
                 placeholder="Сообщение…  Enter отправить · Ctrl+J новая строка", id="message"
             )
-            yield Button(pixels(">"), id="send", tooltip="Отправить · Enter")
+            yield Button("Отправить", id="send", tooltip="Отправить · Enter")
         yield Footer()
 
     def on_resize(self, event: events.Resize) -> None:
         self.screen.set_class(event.size.width < 68, "narrow")
         self.screen.set_class(event.size.height < 30, "short")
         self.screen.set_class(event.size.width < 54, "stack")
-        self.screen.set_class(event.size.width >= 124 and event.size.height >= 30, "pixel")
+        self.screen.set_class(event.size.width >= 100 and event.size.height >= 30, "pixel")
         self.lettering()
 
     def lettering(self) -> None:
@@ -334,8 +336,6 @@ class AgentApp(App):
             self.query_one("#timeout").focus()
 
     def on_mount(self) -> None:
-        for arrow in self.query("Select .arrow").results(Static):
-            arrow.update("▀▄▀" if arrow.has_class("down-arrow") else "▄▀▄")
         self.set_interval(4.5, self.blink)
         self.status_line = self.query_one("#status", Static)
         self.set_interval(0.12, self.tick)
@@ -374,12 +374,7 @@ class AgentApp(App):
         directory = str(location)
         if location.is_relative_to(Path.home()):
             directory = "~/" + str(location.relative_to(Path.home()))
-        summary = Text(
-            "▄▀▀▄  █▀▀▀  █▀▀▀  █▄  █  ▀▀█▀▀\n"
-            "█▄▄█  █ ▀█  █▀▀   █ ▀▄█    █  \n"
-            "▀  ▀  ▀▀▀▀  ▀▀▀▀  ▀   ▀    ▀  \n",
-            style="#c498ff",
-        )
+        summary = Text(pixels("AGENT") + "\n\n", style="bold #c498ff")
         summary.append(directory + "\n\n", style="#b5a8c9")
         summary.append(
             {
@@ -390,7 +385,7 @@ class AgentApp(App):
             }[config],
             style="not bold #e5dcfa",
         )
-        summary.append("\nTAB  выбор поля    CTRL+S  старт", style="#90e7e1")
+        summary.append("\nTab  выбор поля    Enter  открыть список", style="#90e7e1")
         self.query_one("#summary", Static).update(summary)
         skills = config in ("clarification", "custom")
         self.query_one("#path").display = config == "custom"
@@ -453,8 +448,8 @@ class AgentApp(App):
             self.notify(str(exc), severity="error")
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
-        if action == "start":
-            return self.query_one("#settings").display
+        if action in ("start", "settings", "reset"):
+            return self.query_one("#settings").display == (action == "start")
         return super().check_action(action, parameters)
 
     def show_chat(self, chat: bool) -> None:
@@ -499,18 +494,17 @@ class AgentApp(App):
         self.show_chat(True)
         self.query_one(Composer).clear()
         self.query_one("#log", RichLog).clear()
-        title = Text(" ▞▞ AGENT ", style="bold #110a1c on #c29aff")
+        title = Text(" AGENT ", style="bold #110a1c on #c29aff")
         for arg in args:
             if arg.startswith(("--provider=", "--config=", "--model=")):
-                title.append("  ▪  ", style="#b481ec on #201331")
+                title.append("   /   ", style="#b481ec on #201331")
                 title.append(arg.split("=", 1)[1], style="#f3edff on #201331")
         self.query_one("#title", Static).update(title)
         self.ready()
         self.receive(self.process, self.generation)
 
     def ready(self) -> None:
-        status = Text(" ■ ГОТОВ ", style="bold #0c0911 on #90e7e1")
-        status.append("  F2  настройки", style="#c4b5de on #0c0911")
+        status = Text(" ГОТОВ ", style="bold #0c0911 on #90e7e1")
         self.status_line.update(status)
 
     @work
@@ -529,7 +523,7 @@ class AgentApp(App):
                 log.write(Text(line.decode(errors="replace").strip(), style="salmon1"))
                 continue
             if frame["reply"]:
-                log.write(Text("\n ▞▞ АГЕНТ ", style="bold #0c0911 on #c29aff"))
+                log.write(Text("\n АГЕНТ ", style="bold #0c0911 on #c29aff"))
                 log.write(ReplyMarkdown(frame["reply"], code_theme="monokai"))
             if frame["trace"]:
                 log.write(Text(frame["trace"], style="#b7a5cd"))
@@ -593,7 +587,7 @@ class AgentApp(App):
         self.started = monotonic()
         self.tick()
         log = self.query_one("#log", RichLog)
-        log.write(Text("\n ▐ ВЫ ", style="bold #0c0911 on #90e7e1"))
+        log.write(Text("\n ВЫ ", style="bold #0c0911 on #90e7e1"))
         log.write(Text(text, style="#f9f3ff"))
         self.query_one(Composer).clear()
         self.query_one("#message").focus()

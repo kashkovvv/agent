@@ -1,63 +1,62 @@
-"""Small bitmap lettering for terminal controls. Each hex digit encodes one row."""
+"""Five-by-seven lettering packed into two rows of terminal cells."""
 
-_ROWS = {
-    "А": "699F9",
-    "Б": "F8E9E",
-    "В": "E9E9E",
-    "Г": "F8888",
-    "Е": "F8E8F",
-    "З": "E161E",
-    "И": "9BD99",
-    "Й": "60BD9",
-    "К": "9ACA9",
-    "Н": "99F99",
-    "О": "69996",
-    "П": "F9999",
-    "Р": "E9E88",
-    "С": "78887",
-    "Т": "72222",
-    "У": "9962C",
-    "Х": "99699",
-    "Ц": "999F1",
-    "Ч": "99711",
-    "Ь": "88E9E",
-    "Э": "E171E",
-    "Ю": "BDFDB",
-    "Я": "79759",
-    "Y": "99622",
-    "A": "699F9",
-    "L": "8888F",
-    "+": "02720",
-    "-": "00700",
-    ">": "8CEC8",
+# One five-bit row per number. A sixth, empty column separates adjacent letters.
+_GLYPHS = {
+    "А": (14, 17, 17, 31, 17, 17, 17),
+    "Б": (31, 16, 16, 30, 17, 17, 30),
+    "В": (30, 17, 17, 30, 17, 17, 30),
+    "Д": (7, 9, 9, 9, 9, 31, 17),
+    "Е": (31, 16, 16, 30, 16, 16, 31),
+    "Ж": (21, 21, 21, 14, 21, 21, 21),
+    "З": (14, 17, 1, 6, 1, 17, 14),
+    "И": (17, 17, 19, 21, 25, 17, 17),
+    "Й": (10, 4, 17, 19, 21, 25, 17),
+    "К": (17, 18, 20, 24, 20, 18, 17),
+    "Л": (7, 9, 9, 9, 9, 9, 17),
+    "М": (17, 27, 21, 21, 17, 17, 17),
+    "Н": (17, 17, 17, 31, 17, 17, 17),
+    "О": (14, 17, 17, 17, 17, 17, 14),
+    "П": (31, 17, 17, 17, 17, 17, 17),
+    "Р": (30, 17, 17, 30, 16, 16, 16),
+    "С": (14, 17, 16, 16, 16, 17, 14),
+    "Т": (31, 4, 4, 4, 4, 4, 4),
+    "У": (17, 17, 17, 15, 1, 1, 14),
+    "Ф": (4, 14, 21, 21, 21, 14, 4),
+    "Ц": (18, 18, 18, 18, 18, 31, 1),
+    "Ч": (17, 17, 17, 15, 1, 1, 1),
+    "Ш": (21, 21, 21, 21, 21, 21, 31),
+    "Ы": (17, 17, 17, 25, 21, 21, 25),
+    "Ь": (16, 16, 16, 30, 17, 17, 30),
+    "Э": (14, 17, 1, 15, 1, 17, 14),
+    "Я": (15, 17, 17, 15, 5, 9, 17),
+    "Y": (17, 17, 10, 4, 4, 4, 4),
+    "L": (16, 16, 16, 16, 16, 16, 31),
+    "G": (14, 17, 16, 23, 17, 17, 14),
+    "N": (17, 25, 25, 21, 19, 19, 17),
+    "+": (0, 4, 4, 31, 4, 4, 0),
+    "-": (0, 0, 0, 31, 0, 0, 0),
 }
-
-
-_WIDE = {
-    "Ж": (21, 21, 14, 21, 21),
-    "Ш": (21, 21, 21, 21, 31),
-    "М": (17, 27, 21, 17, 17),
-    "M": (17, 27, 21, 17, 17),
-    "Д": (14, 10, 10, 31, 17),
-    "Ы": (17, 17, 29, 21, 29),
-    "Ф": (14, 21, 21, 14, 4),
-    "Л": (7, 9, 9, 9, 17),
-}
-
-
-def _row(char: str, i: int) -> str:
-    if char == " ":
-        return " "
-    if char in _WIDE:
-        return f"{_WIDE[char][i]:05b}"
-    return f"{int(_ROWS[char][i], 16):04b}"
+_GLYPHS.update(A=_GLYPHS["А"], M=_GLYPHS["М"], E=_GLYPHS["Е"], T=_GLYPHS["Т"])
+_DOTS = ((1, 8), (2, 16), (4, 32), (64, 128))
 
 
 def pixels(text: str) -> str:
-    """Pack pairs of rows into upper and lower half blocks."""
-    rows = [" ".join(_row(c, i) for c in text) for i in range(5)]
-    rows.append("0" * len(rows[0]))
-    return "\n".join(
-        "".join(" ▄▀█"[2 * (a == "1") + (b == "1")] for a, b in zip(top, bottom, strict=True))
-        for top, bottom in zip(rows[::2], rows[1::2], strict=True)
-    )
+    lines = ["", ""]
+    for index, char in enumerate(text):
+        if index and char != " " and text[index - 1] != " ":
+            lines = [line + " " for line in lines]
+        if char == " ":
+            lines = [line + "   " for line in lines]
+            continue
+        rows = (*_GLYPHS[char], 0)
+        for half in range(2):
+            for x in (0, 2, 4):
+                dots = 0
+                for y, (left, right) in enumerate(_DOTS):
+                    row = rows[4 * half + y] << 1
+                    if row & (32 >> x):
+                        dots |= left
+                    if row & (16 >> x):
+                        dots |= right
+                lines[half] += chr(0x2800 + dots) if dots else " "
+    return "\n".join(lines)
