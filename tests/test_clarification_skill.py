@@ -222,3 +222,38 @@ def test_new_topic_replaces_previous_summary():
     agent.send("Теперь на Go")
     assert json.loads(llm.calls[4].messages[1]["content"])["previous_task"] == "Парсер CSV"
     assert "Сортировка" not in llm.calls[5].messages[0]["content"]
+
+
+@pytest.mark.parametrize("api", ["стд сорт", "std::sort"])
+def test_sort_after_greeting_uses_known_language(api):
+    question = detail("На каком языке написать сортировку через std::sort", assumption="Python")
+    agent, llm = build([analysis(question, summary="Сортировка через std::sort"), CODE])
+    assert agent.send("Привет") == "Привет! Чем могу помочь?"
+    assert not llm.calls
+    assert agent.send(f"Напиши сортировку через {api}") == CODE
+    prompt = llm.calls[-1].messages[0]["content"]
+    assert "C++" in prompt and "Python" not in prompt
+    assert not any(e.status == "error" for e in agent.trace)
+
+
+def test_repeated_question_after_request_for_opinion_is_skipped():
+    agent, llm = build([analysis(detail("Какой язык")), analysis(detail("КАКОЙ  язык ", assumption="Python")), CODE])
+    assert agent.send("Напиши сортировку") == "1. Какой язык?"
+    assert agent.send("А ты как думаешь?") == CODE + "\n\nДопущения\n- Python"
+    assert "объясни выбор" in llm.calls[-1].messages[0]["content"]
+
+
+def test_duplicate_questions_do_not_displace_new_details():
+    language = detail("Язык")
+    agent, _ = build([analysis(language, language), analysis(language, detail("Формат"))])
+    assert agent.send("Напиши экспорт") == "1. Язык?"
+    assert agent.send("Python") == "1. Формат?"
+
+
+def test_language_conflict_and_security_questions_remain_visible():
+    conflict = detail("Как совместить Python и std::sort")
+    access = detail("Кому доступен результат", security=True)
+    agent, _ = build([analysis(conflict), analysis(access), analysis(access)])
+    assert agent.send("Сделай на Python через std::sort") == "1. Как совместить Python и std::sort?"
+    assert agent.send("C++") == "1. Кому доступен результат?"
+    assert agent.send("А ты как думаешь?") == "1. Кому доступен результат?"
