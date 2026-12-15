@@ -139,7 +139,10 @@ def clipboard_command() -> list[str] | None:
 
 class Composer(TextArea):
     def __init__(self) -> None:
-        super().__init__(id="message", placeholder="Сообщение…  Enter отправить · ↑ история")
+        super().__init__(
+            id="message",
+            placeholder="Сообщение…  Enter отправить · Ctrl+J новая строка · ↑ история",
+        )
         self.sent: list[str] = []
         self.position = 0
         self.draft = ""

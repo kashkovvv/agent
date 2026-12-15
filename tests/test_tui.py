@@ -189,6 +189,7 @@ def test_reset_stays_in_chat(monkeypatch) -> None:
             screen = "\n".join(line.text for line in app.screen._compositor.render_strips())
             assert screen.lower().count("настройки") == 1
             assert "Отправить" in screen
+            assert "Ctrl+J новая строка" in screen
             first = app.process
             assert first is not None
             await pilot.press("ctrl+s")
