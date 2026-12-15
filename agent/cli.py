@@ -26,7 +26,7 @@ from agent.llm import (
     IncompleteStreamError,
     OpenAICompatLLM,
 )
-from agent.types import AgentProtocol, Event, Usage
+from agent.types import AgentProtocol, Event, ProviderCapacityError, Usage
 from evals.cache import CachedLLM
 
 
@@ -85,6 +85,8 @@ def _safe_event(event: Event, tools: list[str]) -> dict:
 
 
 def _model_error(exc: Exception, provider: str) -> str:
+    if isinstance(exc, ProviderCapacityError):
+        return str(exc)
     key = AICREW_KEY if provider == "aicrew" else OPENROUTER_KEY
     if isinstance(exc, (APITimeoutError, TimeoutError)):
         return "Истекло время ожидания модели. Проверьте соединение или увеличьте --timeout."

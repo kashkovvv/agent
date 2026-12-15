@@ -6,6 +6,10 @@ from typing import Literal, Protocol, TypedDict, Unpack
 Message = dict
 
 
+class ProviderCapacityError(RuntimeError):
+    """Лимит провайдера применяется ко всем моделям на текущем ключе."""
+
+
 @dataclass
 class Usage:
     input_tokens: int = 0

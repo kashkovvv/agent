@@ -11,7 +11,7 @@ from typing import TypedDict, Unpack, cast
 from urllib.parse import urlsplit
 
 from dotenv import dotenv_values
-from openai import OpenAI
+from openai import OpenAI, RateLimitError
 from openai.types.chat import (
     ChatCompletionMessageParam,
     ChatCompletionToolChoiceOptionParam,
@@ -19,7 +19,16 @@ from openai.types.chat import (
 )
 from openai.types.shared_params import ResponseFormatJSONSchema
 
-from agent.types import Event, LLMClient, LLMResponse, Message, ToolLLMClient, ToolOptions, Usage
+from agent.types import (
+    Event,
+    LLMClient,
+    LLMResponse,
+    Message,
+    ProviderCapacityError,
+    ToolLLMClient,
+    ToolOptions,
+    Usage,
+)
 
 DEFAULT_TIMEOUT = 60.0
 OPENROUTER_KEY = "OPENROUTER_API_KEY"
@@ -269,13 +278,23 @@ class AICrewLLM:
         parts: list[str] = []
         usage = None
         finished = False
-        with self._sdk_client.chat.completions.create(
-            model=self.model,
-            messages=cast(list[ChatCompletionMessageParam], messages),
-            temperature=temperature,
-            stream=True,
-            **options,
-        ) as stream:
+        try:
+            stream = self._sdk_client.chat.completions.create(
+                model=self.model,
+                messages=cast(list[ChatCompletionMessageParam], messages),
+                temperature=temperature,
+                stream=True,
+                **options,
+            )
+        except RateLimitError as exc:
+            if "requests running or waiting" not in exc.message.casefold():
+                raise
+            raise ProviderCapacityError(
+                "Лимит запросов AICrew (429). По этому ключу уже выполняются или ждут два запроса. "
+                "Дождитесь освобождения места и повторите."
+            ) from exc
+
+        with stream:
             for chunk in stream:
                 if chunk.usage is not None:
                     usage = Usage(

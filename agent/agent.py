@@ -6,7 +6,17 @@ from time import perf_counter
 
 from agent.llm import TracedLLM
 from agent.tools import DEFAULT_MAX_TOOL_CALLS, Tool, ToolRunner
-from agent.types import AgentProtocol, Continue, Event, LLMClient, Message, Reply, Skill, Turn
+from agent.types import (
+    AgentProtocol,
+    Continue,
+    Event,
+    LLMClient,
+    Message,
+    ProviderCapacityError,
+    Reply,
+    Skill,
+    Turn,
+)
 
 
 class Agent(AgentProtocol):
@@ -90,11 +100,13 @@ class Agent(AgentProtocol):
             else:
                 raise TypeError("before must return Reply or Continue")
             return decision
-        except Exception as exc:  # noqa: BLE001 - Continue after a skill failure.
+        except Exception as exc:
             turn.notes[:] = notes_before
             event.status = "error"
             event.data["error"] = str(exc)
             event.data["type"] = type(exc).__name__
+            if isinstance(exc, ProviderCapacityError):
+                raise
             return Continue()
         finally:
             event.ms = round((perf_counter() - started) * 1000)

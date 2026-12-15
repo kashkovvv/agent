@@ -360,6 +360,62 @@ def test_aicrew_rejects_tools_before_sdk(tmp_path, monkeypatch, capsys):
     sdk.assert_not_called()
 
 
+@pytest.mark.parametrize("fails_on_fallback", [False, True])
+def test_aicrew_capacity_stops_the_turn_without_another_model_call(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    fails_on_fallback: bool,
+) -> None:
+    http = import_module(DefaultHttpxClient.__bases__[0].__module__.split(".")[0])
+    request = http.Request("POST", "https://aicrew.fun/v1/chat/completions")
+    capacity_error = RateLimitError(
+        "You already have 2 requests running or waiting, which is your limit.",
+        response=http.Response(429, request=request),
+        body=None,
+    )
+    primary = Mock()
+    analyzer = Mock()
+    analyzer.chat.completions.create.side_effect = (
+        APIConnectionError(request=request) if fails_on_fallback else capacity_error
+    )
+    primary.chat.completions.create.side_effect = capacity_error
+    monkeypatch.setattr("agent.llm.OpenAI", Mock(side_effect=[primary, analyzer]))
+    monkeypatch.setenv("AICREW_API_KEY", "test-aicrew")
+    monkeypatch.setattr("builtins.input", lambda _: "Привет")
+    trace = tmp_path / "trace.jsonl"
+
+    assert (
+        cli.main(
+            [
+                "--provider",
+                "aicrew",
+                "--config",
+                "clarification",
+                "--model",
+                "nemo-think",
+                "--analysis-model",
+                "think",
+                "--no-cache",
+                "--trace-file",
+                str(trace),
+            ]
+        )
+        == 1
+    )
+
+    analyzer.chat.completions.create.assert_called_once()
+    assert primary.chat.completions.create.call_count == int(fails_on_fallback)
+    assert "Дождитесь освобождения места" in capsys.readouterr().err
+    record = json.loads(trace.read_text(encoding="utf-8"))
+    assert record["status"] == "error"
+    assert record["events"][-1]["kind"] == "skill"
+    assert record["events"][-1]["status"] == "error"
+    assert any(event["data"].get("decision") == "fallback" for event in record["events"]) == (
+        fails_on_fallback
+    )
+
+
 @pytest.mark.parametrize("split", [False, True])
 def test_aicrew_clarification_uses_schema_then_writes_code(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], split: bool

@@ -6,7 +6,7 @@ from pathlib import Path
 
 from openai import OpenAIError
 
-from agent.types import Event, Turn
+from agent.types import Event, ProviderCapacityError, Turn
 from skills.clarification.priority import MissingDetail
 
 PROMPT = Path(__file__).with_name("prompts") / "analyze.md"
@@ -89,6 +89,8 @@ def analyze(turn: Turn, request: str) -> Analysis:
     ]
     try:
         response = turn.llm_client.complete(messages, json_schema=SCHEMA)
+    except ProviderCapacityError:
+        raise
     except (OpenAIError, OSError, RuntimeError, ValueError):
         if turn.fallback_llm_client is None:
             raise
