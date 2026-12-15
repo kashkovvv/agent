@@ -131,9 +131,9 @@ def test_pixel_switch_and_wait_indicator() -> None:
         app = AgentApp()
         async with app.run_test() as pilot:
             switch = app.query_one("#trace", PixelSwitch)
-            assert "░██" in switch.render().plain
+            assert "ВКЛ" in switch.render().plain
             await pilot.click("#trace")
-            assert "██░" in switch.render().plain
+            assert "ВЫКЛ" in switch.render().plain
             assert "--trace" not in app.arguments()
             app.show_chat(True)
             app.started = monotonic()
@@ -150,18 +150,19 @@ def test_pixel_controls_have_space_and_centered_start() -> None:
         async with app.run_test(size=(184, 45)) as pilot:
             await pilot.pause()
             start = app.query_one("#start").region
-            assert start.height == 4 and abs(start.center[0] - 92) <= 1
+            assert start.height == 5 and abs(start.center[0] - 92) <= 1
             assert app.query_one("#check").region.bottom < start.y
             assert app.query_one("#trace").region.bottom < app.query_one("#direct").region.y
-            assert app.query_one("#provider-label").region.height == 2
+            assert app.query_one("#provider-label").region.height == 3
             assert app.query_one("#provider").region.height == 3
             for key in ("more", "check", "start"):
                 button = app.query_one("#" + key, Button)
                 lines = str(button.label).splitlines()
-                assert len(lines) == 2
+                assert len(lines) == (3 if key == "start" else 1)
                 assert all(len(line) <= button.content_size.width for line in lines)
             await pilot.click("#trace")
             assert not app.checked("trace")
+            assert "ВЫКЛ" in app.query_one("#trace", Checkbox).render().plain
             await pilot.click("#more")
             assert app.query_one("#advanced").display
             assert app.query_one("#timeout").has_focus

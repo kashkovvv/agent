@@ -103,21 +103,10 @@ def thinking_frame(elapsed: float) -> Text:
 
 
 class PixelSwitch(Checkbox):
-    BUTTON_LEFT = "▐"
-    BUTTON_RIGHT = "▌"
-
     def render(self) -> Content:
-        self.BUTTON_INNER = "░██" if self.value else "██░"
-        if self.screen.has_class("pixel"):
-            color = "#90e7e1" if self.value else "#b5a8c9"
-            knob = ("⣴⠶⢶⣿⣦", "⠻⠶⠾⣿⠟") if self.value else ("⣴⣿⡶⠶⣦", "⠻⣿⠷⠶⠟")
-            return Content.from_markup(
-                "\n".join(
-                    f"[{color}]{icon}[/]  {line}"
-                    for icon, line in zip(knob, pixels(self.label.plain).splitlines(), strict=True)
-                )
-            )
-        return super().render()
+        badge = " ВКЛ  " if self.value else " ВЫКЛ "
+        colors = "#0c0911 on #90e7e1" if self.value else "#e2d9ee on #49395d"
+        return Content.from_markup(f"[bold {colors}]{badge}[/]  {self.label.plain}")
 
 
 class CopyableCode(CodeBlock):
@@ -197,7 +186,7 @@ class AgentApp(App):
     }
     #settings { align-horizontal: center; }
     .pixel #utilities #more { width: 32; }
-    .pixel #switches { grid-rows: 2; }
+    .pixel #switches { grid-rows: 1; }
     #fields, #switches, #utilities, #advanced, #actions {
         width: 100%; max-width: 84; height: auto;
     }
@@ -210,13 +199,13 @@ class AgentApp(App):
     #utilities Button { margin: 0 1; width: 1fr; }
     #actions { align-horizontal: center; margin-top: 1; height: 3; }
     #start { width: 39; max-width: 100%; height: 3; margin: 0; }
-    .pixel #utilities, .pixel #utilities Button, .pixel PixelSwitch { height: 2; }
-    .pixel #actions, .pixel #start { height: 4; }
+    .pixel #utilities, .pixel #utilities Button { height: 3; }
+    .pixel #actions, .pixel #start { height: 5; }
     .pixel #start { padding: 1 3; width: 35; }
     .pixel #fields, .pixel #switches, .pixel #utilities, .pixel #advanced, .pixel #actions, .pixel #welcome { max-width: 96; }
-    .pixel #fields { grid-gutter: 2 4; }
+    .pixel #fields { grid-gutter: 1 4; }
     .pixel #switches, .pixel #utilities { margin-top: 2; }
-    .pixel #fields Label, .pixel #advanced Label { height: 2; }
+    .pixel #fields Label { height: 3; }
     .pixel Select, .pixel Select > SelectCurrent { height: 3; }
     .pixel Select > SelectCurrent { padding: 1 2; }
     .short #settings { padding: 0 2; }
@@ -229,7 +218,7 @@ class AgentApp(App):
     Select:focus > SelectCurrent, Input:focus {
         border: none; background: #553583; color: #ffffff; text-style: bold;
     }
-    Select .arrow { width: 1; color: #d3abff; }
+    Select .arrow { width: 2; color: #d3abff; }
     SelectOverlay { background: #171020; border: solid #9264ca; padding: 0 1; }
     Toast { background: #21182f; color: #f3edff; border-left: thick #bf98ff; }
     Tooltip { background: #302144; color: #f3edff; }
@@ -298,13 +287,15 @@ class AgentApp(App):
                         elif key != "provider":
                             yield Input(placeholder="ID модели", id=key + "-id", classes="hidden")
             with Grid(id="switches"):
-                yield PixelSwitch("ТРАССА", True, id="trace")
-                yield PixelSwitch("КЭШ", True, id="cache")
-                yield PixelSwitch("БЕЗ ПРОКСИ", True, id="direct")
-                yield PixelSwitch("БЕЗ МЫСЛЕЙ", id="fast", tooltip="Без рассуждений при анализе")
+                yield PixelSwitch("Трасса", True, id="trace")
+                yield PixelSwitch("Кэш", True, id="cache")
+                yield PixelSwitch("Без прокси", True, id="direct")
+                yield PixelSwitch(
+                    "Без рассуждений", id="fast", tooltip="Без рассуждений при анализе"
+                )
             with Horizontal(id="utilities"):
-                yield Button("+ ОПЦИИ", id="more")
-                yield Button("ПРОВЕРИТЬ YAML", id="check")
+                yield Button("Показать опции", id="more")
+                yield Button("Проверить YAML", id="check")
             with Vertical(id="advanced", classes="hidden"):
                 for key, title in [
                     ("timeout", "Таймаут в секундах · 60"),
@@ -337,19 +328,8 @@ class AgentApp(App):
         for label in self.query("#fields Label").results(Label):
             title = label.name or ""
             label.update(pixels(title) if large else title)
-        for label, short in zip(
-            self.query("#advanced Label").results(Label),
-            ("ТАЙМАУТ", "ФАЙЛ ТРАССЫ", "ПАПКА КЭША", "РАБОЧАЯ ПАПКА"),
-            strict=True,
-        ):
-            label.update(pixels(short) if large else label.name or "")
-        for switch in self.query(PixelSwitch):
-            switch.refresh(layout=True)
-        for key, text in [
-            ("more", "- ОПЦИИ" if self.query_one("#advanced").display else "+ ОПЦИИ"),
-            ("check", "ПРОВЕРИТЬ YAML"),
-        ]:
-            self.query_one("#" + key, Button).label = pixels(text) if large else text
+        opened = self.query_one("#advanced").display
+        self.query_one("#more", Button).label = "Скрыть опции" if opened else "Показать опции"
 
     @on(Button.Pressed, "#more")
     def toggle_advanced(self) -> None:
@@ -398,7 +378,7 @@ class AgentApp(App):
         directory = str(location)
         if location.is_relative_to(Path.home()):
             directory = "~/" + str(location.relative_to(Path.home()))
-        summary = Text(pixels("AGENT") + "\n\n", style="bold #c498ff")
+        summary = Text(pixels("AGENT") + "\n", style="bold #c498ff")
         summary.append(directory + "\n\n", style="#b5a8c9")
         summary.append(
             {
