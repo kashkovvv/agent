@@ -1,0 +1,76 @@
+import asyncio
+import json
+from pathlib import Path
+
+import pytest
+from textual.widgets import Checkbox, Input, RichLog, Select
+
+from agent import cli
+from agent.llm import FakeLLM
+from agent.tui import AgentApp, Composer
+from evals.cache import CachedLLM
+
+
+def test_settings() -> None:
+    async def run() -> None:
+        app = AgentApp()
+        async with app.run_test(size=(65, 20)) as pilot:
+            await pilot.pause()
+            assert "--analysis-model=nemo-fast" in app.arguments()
+            assert app.checked("direct")
+            app.query_one("#provider", Select).value = "openrouter"
+            app.query_one("#config", Select).value = "bare"
+            await pilot.pause()
+            assert not app.checked("direct")
+            assert not app.query_one("#analysis").display
+            app.query_one("#model", Select).value = "custom"
+            app.query_one("#cache", Checkbox).value = False
+            await pilot.pause()
+            with pytest.raises(ValueError, match="ID"):
+                app.arguments()
+            app.query_one("#model-id", Input).value = "test/id"
+            assert "--model=test/id" in app.arguments()
+            assert "--no-cache" in app.arguments()
+            assert "--check-config" in app.arguments(check=True)
+
+    asyncio.run(run())
+
+
+def test_json_dialogue(monkeypatch, capsys) -> None:
+    fake = FakeLLM(["Ответ\n2", "OK"])
+    monkeypatch.setattr(cli, "AICrewLLM", lambda **kwargs: fake)
+    messages = iter(["Пункт\n2", "Дальше", "/exit"])
+    monkeypatch.setattr("builtins.input", lambda: json.dumps(next(messages)))
+    assert cli.main(["--provider=aicrew", "--model=test", "--json-stdio", "--no-cache"]) == 0
+    frames = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert frames[0] == {"reply": "Ответ\n2", "trace": "", "error": None}
+    assert fake.calls[1].messages[-2]["content"] == "Ответ\n2"
+
+
+def test_full_screen_cached_chat(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("AICREW_API_KEY", "offline-test")
+    cache = CachedLLM(FakeLLM(["Готово"]), "nemo-think", tmp_path / "aicrew")
+    cli.build_agent(cli.load_config("bare"), llm_client=cache).send("a\nb")
+
+    async def run() -> None:
+        app = AgentApp()
+        async with app.run_test() as pilot:
+            app.query_one("#config", Select).value = "bare"
+            app.query_one("#cache-dir", Input).value = str(tmp_path)
+            await pilot.press("ctrl+s")
+            assert app.query_one(Composer).has_focus
+            await pilot.press("a", "ctrl+j", "b")
+            assert app.query_one(Composer).text == "a\nb"
+            await pilot.press("enter")
+            log = app.query_one(RichLog)
+            async with asyncio.timeout(8):
+                while not any("Готово" in line.text for line in log.lines):
+                    await pilot.pause(0.05)
+            assert app.started is None
+            assert any("Ход:" in line.text for line in log.lines)
+            proc = app.process
+            await pilot.press("f2")
+            assert proc and proc.returncode is not None
+            assert app.query_one("#settings").display
+
+    asyncio.run(run())

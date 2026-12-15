@@ -6,10 +6,11 @@ build-backend = "setuptools.build_meta"
 name = "agent"
 version = "0.1.0"
 requires-python = ">=3.11"
-dependencies = ["openai", "pyyaml", "python-dotenv"]
+dependencies = ["openai", "pyyaml", "python-dotenv", "textual>=8.2,<9"]
 
 [project.scripts]
 agent = "agent.cli:main"
+agent-tui = "agent.tui:main"
 
 [project.optional-dependencies]
 dev = ["pytest", "ruff", "mypy", "types-PyYAML"]

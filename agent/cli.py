@@ -47,15 +47,17 @@ def _usage_text(usage: Usage | None) -> str:
     return f"токены вход/выход {usage.input_tokens}/{usage.output_tokens}"
 
 
-def _print_trace(events: list[Event], elapsed_ms: int, usage: Usage | None) -> None:
+def _format_trace(events: list[Event], elapsed_ms: int, usage: Usage | None) -> str:
+    lines = []
     for event in events:
         parts = [f"[{event.kind}] {event.name}", event.status, f"{event.ms} мс"]
         if event.kind == "llm_client" or event.usage is not None:
             parts.append(_usage_text(event.usage))
         if event.data:
             parts.append(json.dumps(event.data, ensure_ascii=False, default=str))
-        print(" | ".join(parts))
-    print(f"Ход: {elapsed_ms} мс | {_usage_text(usage)}")
+        lines.append(" | ".join(parts))
+    lines.append(f"Ход: {elapsed_ms} мс | {_usage_text(usage)}")
+    return "\n".join(lines)
 
 
 def _safe_event(event: Event, tools: list[str]) -> dict:
@@ -108,7 +110,7 @@ def _dialogue(
 ) -> int:
     turn = 0
     while True:
-        text = input("Вы: ")
+        text = json.loads(input()) if args.json_stdio else input("Вы: ")
         if text.strip() == "/exit":
             return 0
         if not text.strip():
@@ -124,9 +126,10 @@ def _dialogue(
         except Exception as exc:  # noqa: BLE001 - Save the trace of any failed turn.
             error = _model_error(exc, args.provider)
         elapsed_ms = round((perf_counter() - started) * 1000)
-        if reply is not None:
+        if reply is not None and not args.json_stdio:
             print(f"Агент: {reply}")
 
+        trace = ""
         if args.trace or trace_file is not None:
             events = agent.trace[trace_start:]
             usage = _total_usage(events)
@@ -144,7 +147,15 @@ def _dialogue(
                 trace_file.write(json.dumps(record, ensure_ascii=False) + "\n")
                 trace_file.flush()
             if args.trace:
-                _print_trace(events, elapsed_ms, usage)
+                trace = _format_trace(events, elapsed_ms, usage)
+                if not args.json_stdio:
+                    print(trace)
+        if args.json_stdio:
+            frame = {"reply": reply, "error": error, "trace": trace}
+            print(json.dumps(frame, ensure_ascii=False), flush=True)
+            if error is not None:
+                return 1
+            continue
         if error is not None:
             print(f"Ошибка: {error}", file=sys.stderr)
             return 1
@@ -164,6 +175,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Ручной диалог с агентом через OpenRouter или AICrew."
     )
+    parser.add_argument("--json-stdio", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--config", default="bare", help="Имя варианта или путь к YAML.")
     parser.add_argument("--check-config", action="store_true", help="Проверить конфиг без API.")
     parser.add_argument("--provider", choices=("openrouter", "aicrew"), default="openrouter")
