@@ -222,3 +222,21 @@ def test_new_topic_replaces_previous_summary():
     agent.send("Теперь на Go")
     assert json.loads(llm.calls[4].messages[1]["content"])["previous_task"] == "Парсер CSV"
     assert "Сортировка" not in llm.calls[5].messages[0]["content"]
+
+
+def test_inline_code_in_assumption_does_not_duplicate_alphabet():
+    alphabet = "Алфавит — строчные латинские буквы 'a'..'z'"
+    item = detail("Алфавит", assumption=alphabet, delegated=True)
+    reply = "### Допущения\n- Алфавит — строчные латинские буквы `'a'..'z'`."
+    agent, _ = build([analysis(item), reply])
+    assert agent.send("Напиши суффиксный автомат") == reply
+    assert agent.trace[-1].data["changed"] is False
+
+
+def test_equivalent_assumptions_are_added_once_without_merging_distinct_code():
+    items = [
+        detail("Тип", assumption=value, delegated=True)
+        for value in ("Тип — `int`", "Тип — **int**.", "Тип — int*")
+    ]
+    agent, _ = build([analysis(*items), CODE])
+    assert agent.send("Пример") == CODE + "\n\nДопущения\n- Тип — `int`\n- Тип — int*"

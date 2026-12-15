@@ -19,6 +19,13 @@ class Dialogue:
     confirmation_notes: list[str] = field(default_factory=list)
 
 
+def _assumption_key(text: str) -> str:
+    """Ignore Markdown decoration while retaining operators such as the * in int*."""
+    text = re.sub(r"(?<!\w)(\*\*|__|\*|_)(.+?)\1(?!\w)", r"\2", text)
+    text = re.sub(r"`([^`]+)`", r"\1", text)
+    return " ".join(text.casefold().split()).rstrip(".")
+
+
 class ClarificationSkill(Skill):
     name = "clarification"
 
@@ -53,7 +60,10 @@ class ClarificationSkill(Skill):
             state.asked += len(questions)
             return Reply("\n".join(f"{i}. {q}" for i, q in enumerate(state.pending, 1)))
 
-        state.assumptions = list(dict.fromkeys(d.assumption for d in result.details))
+        assumptions: dict[str, str] = {}
+        for detail in result.details:
+            assumptions.setdefault(_assumption_key(detail.assumption), detail.assumption)
+        state.assumptions = list(assumptions.values())
         notes = [
             f"Черновая формулировка задачи: {result.summary}",
             *state.answers,
@@ -106,13 +116,10 @@ class ClarificationSkill(Skill):
 
         section = re.split(r"(?m)^ {0,3}#{1,6}[ \t]+", prose[heading.end():], maxsplit=1)[0]
 
-        def normalized(line: str) -> str:
-            return " ".join(line.casefold().strip(" \t.*_`").split())
-
         listed = {
-            normalized(re.sub(r"^\s*(?:[-*+] |\d+[.)] )", "", line))
+            _assumption_key(re.sub(r"^\s*(?:[-*+] |\d+[.)] )", "", line))
             for line in section.splitlines()
         }
-        missing = [value for value in state.assumptions if normalized(value) not in listed]
+        missing = [value for value in state.assumptions if _assumption_key(value) not in listed]
         addition = "".join(f"\n- {value}" for value in missing)
         return reply[:heading.end()] + addition + reply[heading.end():]
