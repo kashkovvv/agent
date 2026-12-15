@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import sys
+from pathlib import Path
 from time import monotonic
 from typing import ClassVar
 
@@ -56,20 +57,64 @@ class AgentApp(App):
         ("f2", "settings", "Настройки"),
         ("ctrl+q", "quit", "Выход"),
     ]
+    ENABLE_COMMAND_PALETTE = False
     CSS = """
-    Screen { background: #10151e; color: #e4e9f2; }
-    #title { background: #1b2534; color: #72e2c6; padding: 0 2; text-style: bold; }
-    #settings { padding: 1 2; scrollbar-color: #428777; }
-    Label { color: #aac3dd; margin-top: 1; }
-    Select, Input { width: 100%; }
-    Checkbox { width: auto; border: none; padding: 0 1; }
-    #actions { height: 3; background: #1b2534; padding-left: 1; }
-    Button { margin-right: 1; min-width: 13; }
-    #start { background: #206b60; color: white; }
-    #log { padding: 1 2; scrollbar-color: #428777; }
-    #status { color: #77dec3; padding-left: 2; }
-    #message { margin: 0 1; width: 1fr; }
-    #compose { height: 5; }
+    Screen { background: #1b1b26; color: #d3d5eb; }
+    #settings, #log { padding: 1 2; scrollbar-color: #656581; scrollbar-size: 1 1; }
+    #welcome {
+        width: 100%; max-width: 84; height: 9; border: round #df805b;
+        border-title-color: #f3946d; border-title-style: bold; padding: 1 2;
+    }
+    #mascot { width: 24; text-align: center; color: #ef906a; }
+    #summary {
+        width: 1fr; height: 5; border-left: solid #8a5548; padding-left: 3;
+        color: #babedb; text-wrap: nowrap; text-overflow: ellipsis;
+    }
+    .narrow #mascot { display: none; }
+    .narrow #summary { border: none; padding: 0; }
+    .short #welcome { display: none; }
+    #title { color: #f3946d; padding: 1 2 0 2; text-style: bold; height: 2; }
+    Label { color: #b6bad7; margin-top: 1; }
+    Select, Input { width: 100%; max-width: 84; height: 1; }
+    Select > SelectCurrent, Input {
+        border: none; background: #292a39; color: #e3e3ed; padding: 0 1; height: 1;
+    }
+    Select:focus > SelectCurrent, Input:focus {
+        border: none; background: #393444; color: #ffaf87; text-style: bold;
+    }
+    SelectOverlay { background: #242432; border: round #c47759; }
+    SelectOverlay > .option-list--option-highlighted { background: #493938; color: #ffbb99; }
+    Checkbox, Checkbox:focus {
+        width: auto; border: none; background: transparent; padding: 0; color: #c4c6df;
+    }
+    Checkbox:focus, CollapsibleTitle:focus { background: #383443; color: #ffb18e; }
+    Checkbox > .toggle--button { color: #a7a9be; background: #292a39; }
+    Checkbox.-on > .toggle--button { color: #ff986e; }
+    #trace { margin-top: 1; }
+    Collapsible { border: none; background: transparent; padding: 0; margin-top: 1; }
+    CollapsibleTitle { color: #c2c5e1; }
+    #actions { height: 1; margin-top: 1; }
+    .short #settings { padding: 0 2; }
+    .short #settings > Label:first-of-type { margin-top: 0; }
+    Button, Button:focus {
+        height: 1; border: none; margin-right: 2; min-width: 0; padding: 0 1;
+        background: #303042; color: #d6d7ef;
+    }
+    #start { background: #eb926a; color: #1b1b26; }
+    Button:hover, Button:focus, #start:focus, #start:hover {
+        background: #ffc09d; color: #1b1b26; text-style: bold;
+    }
+    #log { background: #1b1b26; color: #c4c6df; }
+    #status { color: #ed986f; padding: 0 2; }
+    #compose {
+        height: 5; margin: 0 2; border-top: solid #787eab; border-bottom: solid #787eab;
+    }
+    #chevron { width: 2; color: #ef9874; text-style: bold; }
+    #message, #message:focus { border: none; background: #1b1b26; padding: 0; width: 1fr; }
+    #send { margin: 0; color: #ffaf87; }
+    Footer, FooterKey { background: #1b1b26; color: #a0a4bc; }
+    Footer { padding-left: 1; }
+    FooterKey > .footer-key--key { background: #1b1b26; color: #ef9974; }
     .hidden { display: none; }
     """
 
@@ -78,8 +123,11 @@ class AgentApp(App):
     generation = 0
 
     def compose(self) -> ComposeResult:
-        yield Static("◆  AGENT    /    Настройки", id="title", markup=False)
+        yield Static("", id="title", markup=False, classes="hidden")
         with VerticalScroll(id="settings"):
+            with Horizontal(id="welcome"):
+                yield Static("  ▄   ▄  \n ▟█████▙ \n █ ▪ ▪ █ \n ▀█▀▀▀█▀ \n  ▀   ▀  ", id="mascot")
+                yield Static(id="summary", markup=False)
             yield Label("Провайдер")
             yield Select(
                 [("AICrew", "aicrew"), ("OpenRouter", "openrouter")],
@@ -117,19 +165,25 @@ class AgentApp(App):
                 ]:
                     yield Label(title)
                     yield Input(id=key)
-        with Horizontal(id="actions"):
-            yield Button("Начать ↵", id="start")
-            yield Button("Проверить YAML", id="check")
+            with Horizontal(id="actions"):
+                yield Button("Начать ↵", id="start")
+                yield Button("Проверить YAML", id="check")
         yield RichLog(id="log", wrap=True, min_width=1, classes="hidden")
         yield Static("", id="status", classes="hidden", markup=False)
         with Horizontal(id="compose", classes="hidden"):
+            yield Static("❯", id="chevron")
             yield Composer(
                 placeholder="Сообщение…  Enter отправить · Ctrl+J новая строка", id="message"
             )
             yield Button("Отправить", id="send")
         yield Footer()
 
+    def on_resize(self, event: events.Resize) -> None:
+        self.screen.set_class(event.size.width < 68, "narrow")
+        self.screen.set_class(event.size.height < 30, "short")
+
     def on_mount(self) -> None:
+        self.query_one("#welcome").border_title = "Agent  /  Новый диалог"
         self.set_interval(0.12, self.tick)
         self.models()
 
@@ -162,6 +216,23 @@ class AgentApp(App):
     @on(Select.Changed)
     def visibility(self) -> None:
         config = self.choice("config")
+        location = Path.cwd()
+        directory = str(location)
+        if location.is_relative_to(Path.home()):
+            directory = "~/" + str(location.relative_to(Path.home()))
+        summary = Text("Настройки сеанса\n", style="bold #ef986f")
+        summary.append(directory + "\n\n", style="not bold #a0a4bc")
+        summary.append(
+            {
+                "clarification": "Скил уточнит недостающие требования.",
+                "prompt_only": "Уточнениями управляет системный промпт.",
+                "bare": "Запрос сразу получит модель ответа.",
+                "custom": "Параметры будут загружены из YAML.",
+            }[config],
+            style="not bold #d1d3eb",
+        )
+        summary.append("\nTab  выбор поля   ·   Ctrl+S  начать", style="not bold #a0a4bc")
+        self.query_one("#summary", Static).update(summary)
         skills = config in ("clarification", "custom")
         self.query_one("#path").display = config == "custom"
         self.query_one("#analysis-label").display = skills
@@ -223,8 +294,8 @@ class AgentApp(App):
             self.notify(str(exc), severity="error")
 
     def show_chat(self, chat: bool) -> None:
-        for key in ("settings", "actions", "log", "compose", "status"):
-            self.query_one("#" + key).display = chat == (key in ("log", "compose", "status"))
+        for key in ("settings", "title", "log", "compose", "status"):
+            self.query_one("#" + key).display = chat == (key != "settings")
         if chat:
             self.query_one("#message").focus()
         else:
@@ -263,7 +334,7 @@ class AgentApp(App):
             for a in args
             if a.startswith(("--provider=", "--config=", "--model="))
         )
-        self.query_one("#title", Static).update("◆  AGENT   /   " + title)
+        self.query_one("#title", Static).update("✳ Agent   ·   " + title)
         self.query_one("#status", Static).update("Готов к диалогу   ·   F2 настройки")
         self.receive(self.process, self.generation)
 
@@ -283,10 +354,10 @@ class AgentApp(App):
                 log.write(Text(line.decode(errors="replace").strip(), style="salmon1"))
                 continue
             if frame["reply"]:
-                log.write(Text("◆ Агент", style="bold #72e2c6"))
+                log.write(Text("\n● Агент", style="bold #ef986f"))
                 log.write(Markdown(frame["reply"], code_theme="monokai"))
             if frame["trace"]:
-                log.write(Text(frame["trace"], style="#92a7bf"))
+                log.write(Text(frame["trace"], style="#999db7"))
             if frame["error"]:
                 log.write(Text(frame["error"], style="salmon1"))
             self.started = None
@@ -314,7 +385,7 @@ class AgentApp(App):
         proc.stdin.write((json.dumps(text) + "\n").encode())
         self.started = monotonic()
         self.tick()
-        self.query_one("#log", RichLog).write(Text("\n› " + text, style="bold #a3c6ff"))
+        self.query_one("#log", RichLog).write(Text("\n❯ " + text, style="bold #ebebf4 on #333342"))
         self.query_one(Composer).clear()
         self.query_one("#message").focus()
 
@@ -335,7 +406,6 @@ class AgentApp(App):
     async def action_settings(self) -> None:
         await self.stop_session()
         self.show_chat(False)
-        self.query_one("#title", Static).update("◆  AGENT    /    Настройки")
         self.query_one(Composer).clear()
 
     async def action_reset(self) -> None:

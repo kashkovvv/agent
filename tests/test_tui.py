@@ -74,3 +74,23 @@ def test_full_screen_cached_chat(tmp_path: Path, monkeypatch) -> None:
             assert app.query_one("#settings").display
 
     asyncio.run(run())
+
+
+def test_settings_fit_short_and_wide_terminals() -> None:
+    async def run() -> None:
+        app = AgentApp()
+        async with app.run_test(size=(184, 45)) as pilot:
+            await pilot.pause()
+            provider = app.query_one("#provider")
+            banner = app.query_one("#welcome")
+            assert banner.region.width == provider.region.width < 100
+            assert banner.region.x == provider.region.x == app.query_one("#actions").region.x
+            await pilot.resize_terminal(60, 22)
+            await pilot.pause()
+            assert not banner.display
+            assert app.query_one("#start").region.bottom <= 21
+            await pilot.click("#provider")
+            await pilot.press("down", "enter")
+            assert app.choice("provider") == "openrouter"
+
+    asyncio.run(run())
