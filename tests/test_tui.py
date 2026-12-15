@@ -120,3 +120,25 @@ def test_copy_individual_code_blocks(monkeypatch) -> None:
                 assert app.clipboard == expected
 
     asyncio.run(run())
+
+
+def test_pixel_switch_and_wait_indicator() -> None:
+    from time import monotonic
+
+    from agent.tui import PixelSwitch
+
+    async def run() -> None:
+        app = AgentApp()
+        async with app.run_test() as pilot:
+            switch = app.query_one("#trace", PixelSwitch)
+            assert "░██" in switch.render().plain
+            await pilot.click("#trace")
+            assert "██░" in switch.render().plain
+            assert "--trace" not in app.arguments()
+            app.show_chat(True)
+            app.started = monotonic()
+            app.tick()
+            await pilot.pause()
+            assert any("▓██▓" in row.text for row in app.screen._compositor.render_strips())
+
+    asyncio.run(run())
