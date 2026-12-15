@@ -16,12 +16,11 @@ from rich.style import Style
 from rich.text import Text
 from textual import events, on, work
 from textual.app import App, ComposeResult
-from textual.containers import Horizontal, VerticalScroll
+from textual.containers import Grid, Horizontal, Vertical, VerticalScroll
 from textual.content import Content
 from textual.widgets import (
     Button,
     Checkbox,
-    Collapsible,
     Footer,
     Input,
     Label,
@@ -33,6 +32,7 @@ from textual.widgets import (
 
 from agent.config import load_config
 from agent.menu import MODELS, PROXY_VARIABLES
+from agent.pixels import pixels
 
 # Two square pixels per terminal cell, top and bottom respectively.
 _CAT = (
@@ -84,6 +84,15 @@ class PixelSwitch(Checkbox):
 
     def render(self) -> Content:
         self.BUTTON_INNER = "░██" if self.value else "██░"
+        if self.screen.has_class("pixel"):
+            color = "#90e7e1" if self.value else "#b5a8c9"
+            knob = (" ▄▄▄▄ ", "▐░███▌", " ▀▀▀▀ ") if self.value else (" ▄▄▄▄ ", "▐███░▌", " ▀▀▀▀ ")
+            return Content.from_markup(
+                "\n".join(
+                    f"[{color}]{icon}[/]  {line}"
+                    for icon, line in zip(knob, pixels(self.label.plain).splitlines(), strict=True)
+                )
+            )
         return super().render()
 
 
@@ -95,7 +104,7 @@ class CopyableCode(CodeBlock):
             bold=True,
             meta={"copy_code": self.text.plain},
         )
-        yield Text(" ▣ Копировать код ", style=style)
+        yield Text(" ▐ Копировать код ", style=style)
         yield from super().__rich_console__(console, options)
 
 
@@ -163,11 +172,30 @@ class AgentApp(App):
         text-wrap: nowrap; text-overflow: ellipsis;
     }
     #settings { align-horizontal: center; }
-    #settings > Label, #settings > Collapsible, #actions, #settings > Checkbox {
-        width: 100%; max-width: 84;
+    .pixel #utilities #more { width: 40; }
+    .pixel #switches { grid-rows: 3; }
+    #fields, #switches, #utilities, #advanced, #actions {
+        width: 100%; max-width: 84; height: auto;
     }
-    #settings > Label { color: #d4b8ff; text-style: bold; }
-    Label { color: #d3c7e8; margin-top: 1; }
+    #fields, #switches { grid-size: 2; grid-rows: auto; grid-gutter: 1 4; margin-top: 1; }
+    #fields > Vertical { height: auto; }
+    .stack #fields, .stack #switches { grid-size: 1; }
+    Label { color: #d4b8ff; text-style: bold; }
+    #advanced Label { margin-top: 1; }
+    #utilities { height: 1; margin-top: 1; align-horizontal: center; }
+    #utilities Button { margin: 0 1; width: 1fr; }
+    #actions { align-horizontal: center; margin-top: 1; height: 3; }
+    #start { width: 39; max-width: 100%; height: 3; margin: 0; }
+    .pixel #utilities, .pixel #utilities Button, .pixel PixelSwitch { height: 3; }
+    .pixel #actions, .pixel #start { height: 5; }
+    .pixel #start { padding: 1 3; width: 47; }
+    .pixel #fields, .pixel #switches, .pixel #utilities, .pixel #advanced, .pixel #actions, .pixel #welcome { max-width: 120; }
+    .pixel #fields { grid-gutter: 2 4; }
+    .pixel #switches, .pixel #utilities { margin-top: 2; }
+    .pixel #fields Label, .pixel #advanced Label { height: 3; }
+    .short #settings { padding: 0 2; }
+    .short #fields { margin-top: 0; }
+    PixelSwitch { width: 100%; }
     Select, Input { width: 100%; max-width: 84; height: 1; }
     Select > SelectCurrent, Input {
         border: none; background: #21182f; color: #f3edff; padding: 0 1; height: 1;
@@ -175,20 +203,15 @@ class AgentApp(App):
     Select:focus > SelectCurrent, Input:focus {
         border: none; background: #553583; color: #ffffff; text-style: bold;
     }
+    Select .arrow { width: 3; color: #d3abff; }
     SelectOverlay { background: #171020; border: heavy #b281fa; }
     SelectOverlay > .option-list--option-highlighted { background: #563584; color: #ffffff; }
     Checkbox, Checkbox:focus {
-        width: auto; border: none; background: transparent; padding: 0; color: #e4dcf4;
+        width: 100%; border: none; background: transparent; padding: 0; color: #e4dcf4;
     }
-    Checkbox:focus, CollapsibleTitle:focus { background: #41285e; color: #f7edff; }
+    Checkbox:focus { background: #41285e; color: #f7edff; }
     Checkbox > .toggle--button { color: #a293b4; background: #21182f; }
     Checkbox.-on > .toggle--button { color: #90e7e1; }
-    #trace { margin-top: 1; }
-    Collapsible { border: none; background: transparent; padding: 0; margin-top: 1; }
-    CollapsibleTitle { color: #ded2f4; }
-    #actions { height: 1; margin-top: 1; }
-    .short #settings { padding: 0 2; }
-    .short #settings > Label:first-of-type { margin-top: 0; }
     Button, Button:focus {
         height: 1; border: none; margin-right: 2; min-width: 0; padding: 0 1;
         background: #302144; color: #ece3ff;
@@ -207,7 +230,7 @@ class AgentApp(App):
     #message .text-area--placeholder { color: #b6a7cd; }
     #message .text-area--cursor { background: #d6afff; color: #0c0911; }
     #send:focus, #send:hover { color: #0c0911; }
-    #send { margin: 0; color: #0c0911; background: #c29aff; }
+    #send { height: 3; width: 8; margin: 0; color: #0c0911; background: #c29aff; }
     Footer, FooterKey { background: #0c0911; color: #b5a8c9; }
     Footer { padding-left: 1; }
     FooterKey > .footer-key--key { background: #0c0911; color: #c89dff; }
@@ -224,65 +247,95 @@ class AgentApp(App):
             with Horizontal(id="welcome"):
                 yield Static(pixel_cat(), id="mascot")
                 yield Static(id="summary", markup=False)
-            yield Label("01  ▪  ПРОВАЙДЕР")
-            yield Select(
-                [("AICrew", "aicrew"), ("OpenRouter", "openrouter")],
-                value="aicrew",
-                allow_blank=False,
-                id="provider",
-            )
-            yield Label("02  ▪  РЕЖИМ")
-            yield Select(
-                [
-                    ("clarification · скил уточнений", "clarification"),
-                    ("prompt_only · правила в промпте", "prompt_only"),
-                    ("bare · базовый агент", "bare"),
-                    ("Свой YAML", "custom"),
-                ],
-                value="clarification",
-                allow_blank=False,
-                id="config",
-            )
-            yield Input(placeholder="Путь к YAML", id="path", classes="hidden")
-            for key, title in [
-                ("model", "03  ▪  МОДЕЛЬ ОТВЕТА"),
-                ("analysis", "04  ▪  МОДЕЛЬ УТОЧНЕНИЙ"),
-            ]:
-                yield Label(title, id=f"{key}-label")
-                yield Select([("nemo-think", "nemo-think")], allow_blank=False, id=key)
-                yield Input(placeholder="ID модели", id=f"{key}-id", classes="hidden")
-            yield PixelSwitch("Показывать трассу", True, id="trace")
-            yield PixelSwitch("Кэш ответов", True, id="cache")
-            yield PixelSwitch("Без прокси", True, id="direct")
-            yield PixelSwitch("Без рассуждений при анализе", id="fast")
-            with Collapsible(title="Таймаут и файлы"):
+            with Grid(id="fields"):
+                for key, title, choices in [
+                    ("provider", "ПРОВАЙДЕР", [("AICrew", "aicrew"), ("OpenRouter", "openrouter")]),
+                    (
+                        "config",
+                        "РЕЖИМ",
+                        [
+                            ("clarification · скил уточнений", "clarification"),
+                            ("prompt_only · правила в промпте", "prompt_only"),
+                            ("bare · базовый агент", "bare"),
+                            ("Свой YAML", "custom"),
+                        ],
+                    ),
+                    ("model", "ОТВЕТ", [("nemo-think", "nemo-think")]),
+                    ("analysis", "УТОЧНЕНИЯ", [("nemo-fast", "nemo-fast")]),
+                ]:
+                    with Vertical(id=key + "-field"):
+                        yield Label(title, id=key + "-label", name=title)
+                        yield Select(choices, value=choices[0][1], allow_blank=False, id=key)
+                        if key == "config":
+                            yield Input(placeholder="Путь к YAML", id="path", classes="hidden")
+                        elif key != "provider":
+                            yield Input(placeholder="ID модели", id=key + "-id", classes="hidden")
+            with Grid(id="switches"):
+                yield PixelSwitch("ТРАССА", True, id="trace")
+                yield PixelSwitch("КЭШ", True, id="cache")
+                yield PixelSwitch("БЕЗ ПРОКСИ", True, id="direct")
+                yield PixelSwitch("БЕЗ МЫСЛЕЙ", id="fast", tooltip="Без рассуждений при анализе")
+            with Horizontal(id="utilities"):
+                yield Button("+ ОПЦИИ", id="more")
+                yield Button("ПРОВЕРИТЬ YAML", id="check")
+            with Vertical(id="advanced", classes="hidden"):
                 for key, title in [
                     ("timeout", "Таймаут в секундах · 60"),
                     ("trace-file", "Файл трассы JSONL"),
                     ("cache-dir", "Каталог кэша"),
                     ("workspace", "Рабочая папка инструментов"),
                 ]:
-                    yield Label(title)
-                    yield Input(id=key)
+                    yield Label(title, name=title)
+                    yield Input(id=key, placeholder=title)
             with Horizontal(id="actions"):
-                yield Button("▶ НАЧАТЬ", id="start")
-                yield Button("▤ Проверить YAML", id="check")
+                yield Button(pixels("НАЧАТЬ"), id="start")
         yield RichLog(id="log", wrap=True, min_width=1, classes="hidden")
         yield Static("", id="status", classes="hidden", markup=False)
         with Horizontal(id="compose", classes="hidden"):
-            yield Static("▶", id="chevron")
+            yield Static("▐▌", id="chevron")
             yield Composer(
                 placeholder="Сообщение…  Enter отправить · Ctrl+J новая строка", id="message"
             )
-            yield Button("ОТПРАВИТЬ ▸", id="send")
+            yield Button(pixels(">"), id="send", tooltip="Отправить · Enter")
         yield Footer()
 
     def on_resize(self, event: events.Resize) -> None:
         self.screen.set_class(event.size.width < 68, "narrow")
         self.screen.set_class(event.size.height < 30, "short")
+        self.screen.set_class(event.size.width < 54, "stack")
+        self.screen.set_class(event.size.width >= 124 and event.size.height >= 30, "pixel")
+        self.lettering()
+
+    def lettering(self) -> None:
+        large = self.screen.has_class("pixel")
+        for label in self.query("#fields Label").results(Label):
+            title = label.name or ""
+            label.update(pixels(title) if large else title)
+        for label, short in zip(
+            self.query("#advanced Label").results(Label),
+            ("ТАЙМАУТ", "ФАЙЛ ТРАССЫ", "ПАПКА КЭША", "РАБОЧАЯ ПАПКА"),
+            strict=True,
+        ):
+            label.update(pixels(short) if large else label.name or "")
+        for switch in self.query(PixelSwitch):
+            switch.refresh(layout=True)
+        for key, text in [
+            ("more", "- ОПЦИИ" if self.query_one("#advanced").display else "+ ОПЦИИ"),
+            ("check", "ПРОВЕРИТЬ YAML"),
+        ]:
+            self.query_one("#" + key, Button).label = pixels(text) if large else text
+
+    @on(Button.Pressed, "#more")
+    def toggle_advanced(self) -> None:
+        advanced = self.query_one("#advanced")
+        advanced.display = not advanced.display
+        self.lettering()
+        if advanced.display:
+            self.query_one("#timeout").focus()
 
     def on_mount(self) -> None:
-        self.query_one("#welcome").border_title = "▞▞  НОВЫЙ СЕАНС"
+        for arrow in self.query("Select .arrow").results(Static):
+            arrow.update("▀▄▀" if arrow.has_class("down-arrow") else "▄▀▄")
         self.set_interval(4.5, self.blink)
         self.status_line = self.query_one("#status", Static)
         self.set_interval(0.12, self.tick)
@@ -341,7 +394,7 @@ class AgentApp(App):
         self.query_one("#summary", Static).update(summary)
         skills = config in ("clarification", "custom")
         self.query_one("#path").display = config == "custom"
-        self.query_one("#analysis-label").display = skills
+        self.query_one("#analysis-field").display = skills
         self.query_one("#analysis").display = skills
         self.query_one("#fast").display = skills and self.choice("provider") == "openrouter"
         for key in ("analysis", "model"):
@@ -529,7 +582,7 @@ class AgentApp(App):
         self.started = monotonic()
         self.tick()
         log = self.query_one("#log", RichLog)
-        log.write(Text("\n ▸ ВЫ ", style="bold #0c0911 on #90e7e1"))
+        log.write(Text("\n ▐ ВЫ ", style="bold #0c0911 on #90e7e1"))
         log.write(Text(text, style="#f9f3ff"))
         self.query_one(Composer).clear()
         self.query_one("#message").focus()

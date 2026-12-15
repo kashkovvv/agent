@@ -83,7 +83,7 @@ def test_settings_fit_short_and_wide_terminals() -> None:
             await pilot.pause()
             provider = app.query_one("#provider")
             banner = app.query_one("#welcome")
-            assert banner.region.width == provider.region.width < 100
+            assert banner.region.width == 2 * provider.region.width + 4
             assert banner.region.x == provider.region.x == app.query_one("#actions").region.x
             await pilot.resize_terminal(60, 22)
             await pilot.pause()
@@ -140,5 +140,24 @@ def test_pixel_switch_and_wait_indicator() -> None:
             app.tick()
             await pilot.pause()
             assert any("▓██▓" in row.text for row in app.screen._compositor.render_strips())
+
+    asyncio.run(run())
+
+
+def test_pixel_controls_have_space_and_centered_start() -> None:
+    async def run() -> None:
+        app = AgentApp()
+        async with app.run_test(size=(184, 45)) as pilot:
+            await pilot.pause()
+            start = app.query_one("#start").region
+            assert start.height == 5 and abs(start.center[0] - 92) <= 1
+            assert app.query_one("#check").region.bottom < start.y
+            assert app.query_one("#trace").region.bottom < app.query_one("#direct").region.y
+            assert app.query_one("#provider-label").region.height == 3
+            await pilot.click("#trace")
+            assert not app.checked("trace")
+            await pilot.click("#more")
+            assert app.query_one("#advanced").display
+            assert app.query_one("#timeout").has_focus
 
     asyncio.run(run())
