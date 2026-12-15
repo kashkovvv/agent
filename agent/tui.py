@@ -138,6 +138,44 @@ def clipboard_command() -> list[str] | None:
 
 
 class Composer(TextArea):
+    def __init__(self) -> None:
+        super().__init__(id="message", placeholder="Сообщение…  Enter отправить · ↑ история")
+        self.sent: list[str] = []
+        self.position = 0
+        self.draft = ""
+
+    def reset_input(self, *, new_session: bool = False) -> None:
+        if new_session:
+            self.sent.clear()
+        self.position = len(self.sent)
+        self.draft = ""
+        self.load_text("")
+
+    def recall(self, index: int) -> None:
+        if self.position == len(self.sent):
+            self.draft = self.text
+        self.position = index
+        self.load_text(self.draft if index == len(self.sent) else self.sent[index])
+        self.move_cursor(self.document.end)
+
+    def action_cursor_up(self, select: bool = False) -> None:
+        row = self.wrapped_document.location_to_offset(self.cursor_location).y
+        if not select and row == 0 and self.position > 0:
+            self.recall(self.position - 1)
+        else:
+            super().action_cursor_up(select)
+
+    def action_cursor_down(self, select: bool = False) -> None:
+        row = self.wrapped_document.location_to_offset(self.cursor_location).y
+        if (
+            not select
+            and row == self.wrapped_document.height - 1
+            and self.position < len(self.sent)
+        ):
+            self.recall(self.position + 1)
+        else:
+            super().action_cursor_down(select)
+
     def on_key(self, event: events.Key) -> None:
         if event.key in ("pageup", "pagedown"):
             event.prevent_default()
@@ -310,9 +348,7 @@ class AgentApp(App):
         yield RichLog(id="log", wrap=True, min_width=1, classes="hidden")
         yield Static("", id="status", classes="hidden", markup=False)
         with Horizontal(id="compose", classes="hidden"):
-            yield Composer(
-                placeholder="Сообщение…  Enter отправить · Ctrl+J новая строка", id="message"
-            )
+            yield Composer()
             yield Button("Отправить", id="send", tooltip="Отправить · Enter")
         yield Footer()
 
@@ -496,7 +532,7 @@ class AgentApp(App):
             self.show_chat(False)
             return
         self.show_chat(True)
-        self.query_one(Composer).clear()
+        self.query_one(Composer).reset_input(new_session=True)
         self.query_one("#log", RichLog).clear()
         title = Text(" AGENT ", style="bold #110a1c on #c29aff")
         for arg in args:
@@ -577,7 +613,8 @@ class AgentApp(App):
     @on(Button.Pressed, "#send")
     async def send_message(self) -> None:
         proc = self.process
-        text = self.query_one(Composer).text.strip()
+        composer = self.query_one(Composer)
+        text = composer.text.strip()
         if text == "/exit":
             await self.action_settings()
             return
@@ -590,8 +627,9 @@ class AgentApp(App):
         log = self.query_one("#log", RichLog)
         log.write(Text("\n Вы ", style="bold #0c0911 on #90e7e1"))
         log.write(Text(text, style="#f9f3ff"))
-        self.query_one(Composer).clear()
-        self.query_one("#message").focus()
+        composer.sent.append(text)
+        composer.reset_input()
+        composer.focus()
 
     async def on_unmount(self) -> None:
         await self.stop_session()
@@ -610,7 +648,7 @@ class AgentApp(App):
     async def action_settings(self) -> None:
         await self.stop_session()
         self.show_chat(False)
-        self.query_one(Composer).clear()
+        self.query_one(Composer).reset_input(new_session=True)
 
     async def action_reset(self) -> None:
         await self.stop_session()

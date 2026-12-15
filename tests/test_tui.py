@@ -68,6 +68,8 @@ def test_full_screen_cached_chat(tmp_path: Path, monkeypatch) -> None:
                     await pilot.pause(0.05)
             assert app.started is None
             assert any("Ход:" in line.text for line in log.lines)
+            await pilot.press("up")
+            assert app.query_one(Composer).text == "a\nb"
             proc = app.process
             await pilot.press("f2")
             assert proc and proc.returncode is not None
@@ -204,3 +206,25 @@ def test_thinking_wave_moves_without_shifting_the_timer() -> None:
     assert frames[0][:15] == frames[2][:15]
     assert len({len(frame) for frame in frames}) == 1
     assert frames[-1].endswith("100.0 с")
+
+
+def test_history_arrows_restore_draft_and_respect_multiline_input() -> None:
+    async def run() -> None:
+        app = AgentApp()
+        async with app.run_test() as pilot:
+            app.show_chat(True)
+            editor = app.query_one(Composer)
+            editor.sent.extend(["first", "second"])
+            editor.reset_input()
+            await pilot.press("a", "ctrl+j", "b", "up")
+            assert editor.text == "a\nb" and editor.cursor_location[0] == 0
+            await pilot.press("up")
+            assert editor.text == "second"
+            await pilot.press("up")
+            assert editor.text == "first"
+            await pilot.press("down", "down")
+            assert editor.text == "a\nb"
+            await pilot.press("f2")
+            assert not editor.sent
+
+    asyncio.run(run())
