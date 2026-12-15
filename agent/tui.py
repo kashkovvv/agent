@@ -3,12 +3,16 @@
 import asyncio
 import json
 import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from time import monotonic
 from typing import ClassVar
 
-from rich.markdown import Markdown
+from rich.console import Console, ConsoleOptions, RenderResult
+from rich.markdown import CodeBlock, Markdown
+from rich.style import Style
 from rich.text import Text
 from textual import events, on, work
 from textual.app import App, ComposeResult
@@ -71,6 +75,34 @@ def pixel_cat(blink: bool = False) -> Text:
         for a, b in zip(top, bottom, strict=True):
             sprite.append("▀", style=f"{_PIXELS[a]} on {_PIXELS[b]}")
     return sprite
+
+
+class CopyableCode(CodeBlock):
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        style = Style(
+            color="#f5eaff",
+            bgcolor="#492c70",
+            bold=True,
+            meta={"copy_code": self.text.plain},
+        )
+        yield Text(" Копировать код ", style=style)
+        yield from super().__rich_console__(console, options)
+
+
+class ReplyMarkdown(Markdown):
+    elements: ClassVar = {**Markdown.elements, "fence": CopyableCode, "code_block": CopyableCode}
+
+
+def clipboard_command() -> list[str] | None:
+    if sys.platform == "darwin":
+        return ["pbcopy"]
+    if sys.platform == "win32":
+        return ["clip.exe"]
+    if os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-copy"):
+        return ["wl-copy"]
+    if os.environ.get("DISPLAY") and shutil.which("xclip"):
+        return ["xclip", "-selection", "clipboard"]
+    return None
 
 
 class Composer(TextArea):
@@ -402,7 +434,7 @@ class AgentApp(App):
                 continue
             if frame["reply"]:
                 log.write(Text("\n● Агент", style="bold #cfabff"))
-                log.write(Markdown(frame["reply"], code_theme="monokai"))
+                log.write(ReplyMarkdown(frame["reply"], code_theme="monokai"))
             if frame["trace"]:
                 log.write(Text(frame["trace"], style="#b7a5cd"))
             if frame["error"]:
@@ -412,6 +444,31 @@ class AgentApp(App):
         if generation == self.generation:
             self.started = None
             self.query_one("#status", Static).update("Сеанс завершён · Ctrl+N начать заново")
+
+    async def on_click(self, event: events.Click) -> None:
+        code = self.screen.get_style_at(*event.screen_offset).meta.get("copy_code")
+        if not isinstance(code, str):
+            return
+        command = clipboard_command()
+        if command:
+            try:
+                await asyncio.to_thread(
+                    subprocess.run,
+                    command,
+                    input=code,
+                    text=True,
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=3,
+                )
+            except (OSError, subprocess.SubprocessError):
+                self.notify("Не удалось скопировать код", severity="error")
+                return
+            self.notify("Код скопирован", timeout=2)
+        else:
+            self.copy_to_clipboard(code)
+            self.notify("Код передан терминалу · требуется поддержка OSC 52", timeout=3)
 
     def blink(self) -> None:
         mascot = self.query_one("#mascot", Static)

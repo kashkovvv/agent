@@ -94,3 +94,29 @@ def test_settings_fit_short_and_wide_terminals() -> None:
             assert app.choice("provider") == "openrouter"
 
     asyncio.run(run())
+
+
+def test_copy_individual_code_blocks(monkeypatch) -> None:
+    from agent.tui import ReplyMarkdown
+
+    monkeypatch.setattr("agent.tui.clipboard_command", lambda: None)
+
+    async def run() -> None:
+        app = AgentApp()
+        async with app.run_test(size=(90, 36)) as pilot:
+            app.show_chat(True)
+            await pilot.pause()
+            log = app.query_one(RichLog)
+            log.write(ReplyMarkdown("Пример\n\n```py\nif x:\n    f()\n```\n\n~~~sh\npwd\n~~~"))
+            await pilot.pause()
+            buttons = [
+                (line.text.index("Копировать код"), y)
+                for y, line in enumerate(app.screen._compositor.render_strips())
+                if "Копировать код" in line.text
+            ]
+            assert len(buttons) == 2
+            for point, expected in zip(buttons, ["if x:\n    f()\n", "pwd\n"], strict=True):
+                await pilot.click(offset=point)
+                assert app.clipboard == expected
+
+    asyncio.run(run())
