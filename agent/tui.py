@@ -508,7 +508,7 @@ class AgentApp(App):
         self.receive(self.process, self.generation)
 
     def ready(self) -> None:
-        status = Text(" ГОТОВ ", style="bold #0c0911 on #90e7e1")
+        status = Text(" Жду ввода ", style="bold #0c0911 on #90e7e1")
         self.status_line.update(status)
 
     @work
@@ -527,7 +527,7 @@ class AgentApp(App):
                 log.write(Text(line.decode(errors="replace").strip(), style="salmon1"))
                 continue
             if frame["reply"]:
-                log.write(Text("\n АГЕНТ ", style="bold #0c0911 on #c29aff"))
+                log.write(Text("\n Агент ", style="bold #0c0911 on #c29aff"))
                 log.write(ReplyMarkdown(frame["reply"], code_theme="monokai"))
             if frame["trace"]:
                 log.write(Text(frame["trace"], style="#b7a5cd"))
@@ -588,7 +588,7 @@ class AgentApp(App):
         self.started = monotonic()
         self.tick()
         log = self.query_one("#log", RichLog)
-        log.write(Text("\n ВЫ ", style="bold #0c0911 on #90e7e1"))
+        log.write(Text("\n Вы ", style="bold #0c0911 on #90e7e1"))
         log.write(Text(text, style="#f9f3ff"))
         self.query_one(Composer).clear()
         self.query_one("#message").focus()
