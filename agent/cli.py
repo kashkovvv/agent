@@ -16,6 +16,7 @@ from openai import (
     APITimeoutError,
     OpenAIError,
 )
+from prompt_toolkit import PromptSession
 
 from agent.config import AgentConfig, ConfigError, build_agent, load_config
 from agent.llm import (
@@ -109,8 +110,19 @@ def _dialogue(
     agent: AgentProtocol, args: argparse.Namespace, config: AgentConfig, trace_file: TextIO | None
 ) -> int:
     turn = 0
+    session: PromptSession[str] | None = None
+    if not args.json_stdio and sys.stdin.isatty() and sys.stdout.isatty():
+        # Bracketed paste keeps embedded newlines in the editor until Enter.
+        session = PromptSession()
+    read = session.prompt if session else input
     while True:
-        text = json.loads(input()) if args.json_stdio else input("Вы: ")
+        text = json.loads(input()) if args.json_stdio else read("Вы: ")
+        if not args.json_stdio and text.strip() == "/paste":
+            print("Вставьте текст. Для отправки введите /end на отдельной строке.")
+            lines = []
+            while (line := read("… ")) != "/end":
+                lines.append(line)
+            text = "\n".join(lines)
         if text.strip() == "/exit":
             return 0
         if not text.strip():

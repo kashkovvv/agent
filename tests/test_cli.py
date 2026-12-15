@@ -555,3 +555,29 @@ def test_providers_use_separate_keys_and_cache(tmp_path, monkeypatch, capsys) ->
     ]
     openrouter_sdk.chat.completions.create.assert_not_called()
     aicrew_sdk.chat.completions.create.assert_called_once()
+
+
+def test_terminal_paste_is_one_turn(monkeypatch) -> None:
+    from prompt_toolkit.application import create_app_session
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.output import DummyOutput
+
+    fake = FakeLLM(["Ответ"])
+    monkeypatch.setattr(cli, "AICrewLLM", lambda **kwargs: fake)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+        pipe.send_text("\x1b[200~Первая\r\n\r\n/exit\r\nПоследняя\x1b[201~\r/exit\r")
+        assert cli.main(["--provider=aicrew", "--model=test", "--no-cache"]) == 0
+    assert len(fake.calls) == 1
+    assert fake.calls[0].messages[-1]["content"] == "Первая\n\n/exit\nПоследняя"
+
+
+def test_explicit_multiline_input(monkeypatch) -> None:
+    fake = FakeLLM(["Ответ"])
+    monkeypatch.setattr(cli, "AICrewLLM", lambda **kwargs: fake)
+    lines = iter(["/paste", "def f():", "    pass", "", "# конец", "/end", "/exit"])
+    monkeypatch.setattr("builtins.input", lambda _: next(lines))
+    assert cli.main(["--provider=aicrew", "--model=test", "--no-cache"]) == 0
+    assert len(fake.calls) == 1
+    assert fake.calls[0].messages[-1]["content"] == "def f():\n    pass\n\n# конец"
