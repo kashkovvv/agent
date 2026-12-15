@@ -47,7 +47,7 @@ python -m agent.tui
 ## Консольное меню
 
 ```bash
-python -m agent.menu
+agent-menu
 ```
 
 Выбирайте настройки по номерам и нажимайте Enter, чтобы принять предложенный

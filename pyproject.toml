@@ -10,6 +10,7 @@ dependencies = ["openai", "pyyaml", "python-dotenv", "prompt-toolkit>=3.0.43,<4"
 
 [project.scripts]
 agent = "agent.cli:main"
+agent-menu = "agent.menu:main"
 agent-tui = "agent.tui:main"
 
 [project.optional-dependencies]
