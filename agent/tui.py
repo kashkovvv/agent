@@ -233,17 +233,18 @@ class AgentApp(App):
     .stack #fields, .stack #switches { grid-size: 1; }
     Label { color: #d4b8ff; text-style: bold; }
     #advanced Label { margin-top: 1; }
+    #fields Label, #advanced Label { margin-bottom: 1; }
     #utilities { height: 1; margin-top: 1; align-horizontal: center; }
     #utilities Button { margin: 0 1; width: 1fr; }
     #actions { align-horizontal: center; margin-top: 1; height: 3; }
     #start { width: 39; max-width: 100%; height: 3; margin: 0; }
     .pixel #utilities, .pixel #utilities Button { height: 3; }
-    .pixel #actions, .pixel #start { height: 5; }
-    .pixel #start { padding: 1 3; width: 35; }
-    .pixel #fields, .pixel #switches, .pixel #utilities, .pixel #advanced, .pixel #actions, .pixel #welcome { max-width: 96; }
+    .pixel #actions, .pixel #start { height: 6; }
+    .pixel #start { padding: 1 4; width: 47; }
+    .pixel #fields, .pixel #switches, .pixel #utilities, .pixel #advanced, .pixel #actions, .pixel #welcome { max-width: 116; }
     .pixel #fields { grid-gutter: 1 4; }
-    .pixel #switches, .pixel #utilities { margin-top: 2; }
-    .pixel #fields Label { height: 3; }
+    .pixel #switches { margin-top: 1; }
+    .pixel #fields Label { height: 4; }
     .pixel Select, .pixel Select > SelectCurrent { height: 3; }
     .pixel Select > SelectCurrent { padding: 1 2; }
     .short #settings { padding: 0 2; }
@@ -346,7 +347,7 @@ class AgentApp(App):
                     yield Label(title, name=title)
                     yield Input(id=key, placeholder=title)
             with Horizontal(id="actions"):
-                yield Button(pixels("НАЧАТЬ"), id="start")
+                yield Button("НАЧАТЬ", id="start")
         yield RichLog(id="log", wrap=True, min_width=1, classes="hidden")
         yield Static("", id="status", classes="hidden", markup=False)
         with Horizontal(id="compose", classes="hidden"):
@@ -358,11 +359,12 @@ class AgentApp(App):
         self.screen.set_class(event.size.width < 68, "narrow")
         self.screen.set_class(event.size.height < 30, "short")
         self.screen.set_class(event.size.width < 54, "stack")
-        self.screen.set_class(event.size.width >= 100 and event.size.height >= 30, "pixel")
+        self.screen.set_class(event.size.width >= 122 and event.size.height >= 30, "pixel")
         self.lettering()
 
     def lettering(self) -> None:
         large = self.screen.has_class("pixel")
+        self.query_one("#start", Button).label = pixels("НАЧАТЬ") if large else "НАЧАТЬ"
         for label in self.query("#fields Label").results(Label):
             title = label.name or ""
             label.update(pixels(title) if large else title)
@@ -417,7 +419,7 @@ class AgentApp(App):
         if location.is_relative_to(Path.home()):
             directory = "~/" + str(location.relative_to(Path.home()))
         summary = Text(pixels("AGENT") + "\n", style="bold #c498ff")
-        summary.append(directory + "\n\n", style="#b5a8c9")
+        summary.append(directory + "\n", style="#b5a8c9")
         summary.append(
             {
                 "clarification": "Скил уточнит недостающие требования.",

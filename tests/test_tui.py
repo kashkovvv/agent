@@ -152,15 +152,22 @@ def test_pixel_controls_have_space_and_centered_start() -> None:
         async with app.run_test(size=(184, 45)) as pilot:
             await pilot.pause()
             start = app.query_one("#start").region
-            assert start.height == 5 and abs(start.center[0] - 92) <= 1
+            assert start.height == 6 and abs(start.center[0] - 92) <= 1
             assert app.query_one("#check").region.bottom < start.y
             assert app.query_one("#trace").region.bottom < app.query_one("#direct").region.y
-            assert app.query_one("#provider-label").region.height == 3
+            for key in ("provider", "config", "model", "analysis"):
+                label = app.query_one(f"#{key}-label").region
+                assert label.height == 4
+                assert app.query_one("#" + key).region.y == label.bottom + 1
             assert app.query_one("#provider").region.height == 3
             for key in ("more", "check", "start"):
                 button = app.query_one("#" + key, Button)
                 lines = str(button.label).splitlines()
-                assert len(lines) == (3 if key == "start" else 1)
+                assert len(lines) == (4 if key == "start" else 1)
+                if key == "start":
+                    rendered = app.screen._compositor.render_strips()
+                    for y, line in enumerate(lines, start=start.y + 1):
+                        assert rendered[y].text[start.x : start.right].strip() == line.strip()
                 assert all(len(line) <= button.content_size.width for line in lines)
             await pilot.click("#trace")
             assert not app.checked("trace")
@@ -243,10 +250,15 @@ def test_model_menu_intercepts_hover_and_click_above_yaml_button(monkeypatch) ->
             menu = app.query_one("#analysis SelectOverlay")
             point = (menu.region.x + 4, button.region.y + 1)
             assert menu.region.contains(*point) and button.region.contains(*point)
+            option = (
+                app.screen._compositor.render_strips()[point[1]]
+                .text[menu.region.x + 1 : menu.region.right - 1]
+                .split()[0]
+            )
             await pilot.hover(offset=point)
             assert not button.mouse_hover
             await pilot.click(offset=point)
-            assert app.choice("analysis") == "minimax-m3.1-flash"
+            assert app.choice("analysis") == option
             press.assert_not_called()
 
     asyncio.run(run())
