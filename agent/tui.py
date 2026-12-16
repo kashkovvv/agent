@@ -31,9 +31,10 @@ from textual.widgets import (
     Static,
     TextArea,
 )
+from textual.widgets._select import SelectCurrent, SelectOverlay
 
 from agent.config import load_config
-from agent.menu import MODELS, MULTI, PROXY_VARIABLES, SKILL_LABELS
+from agent.menu import MODELS, PROXY_VARIABLES, SKILL_LABELS
 from agent.tools import TOOL_REGISTRY
 
 # Two square pixels per terminal cell, top and bottom respectively.
@@ -247,6 +248,77 @@ class PathInput(Input):
             self.matches = ()
 
 
+class ConfigSelect(Select[str]):
+    """Keep the dropdown open for skills, with exclusive standalone configurations."""
+
+    choices = (
+        ("Уточнения", "clarification"),
+        ("Ревью кода", "review"),
+        ("Тестирование", "testing"),
+        ("bare · без скилов", "bare"),
+        ("prompt_only · промпт", "prompt_only"),
+        ("Свой YAML", "custom"),
+    )
+    selected: tuple[str, ...] = ()
+
+    def __init__(self) -> None:
+        super().__init__(
+            self.choices,
+            value="clarification",
+            allow_blank=False,
+            type_to_search=False,
+            id="config",
+            tooltip="Клик или пробел — отметить скил. Esc — закрыть список.",
+        )
+
+    def sync_choices(self) -> None:
+        # Select.value tracks the primary config, including programmatic changes.
+        if not self.selected or self.selected[0] != self.value:
+            self.selected = (str(self.value),)
+        overlay = self.query_one(SelectOverlay)
+        for index, (label, key) in enumerate(self.choices):
+            mark = "✓" if key in self.selected else " "
+            overlay.replace_option_prompt_at_index(index, Text(f"[{mark}] {label}"))
+        labels = [label for label, key in self.choices if key in self.selected]
+        if len(labels) > 1:
+            labels = [
+                label
+                for key, label in (
+                    ("clarification", "Уточнения"),
+                    ("review", "Ревью"),
+                    ("testing", "Тесты"),
+                )
+                if key in self.selected
+            ]
+        self.query_one(SelectCurrent).update(" + ".join(labels))
+
+    @on(SelectOverlay.UpdateSelection)
+    def toggle_choice(self, event: SelectOverlay.UpdateSelection) -> None:
+        event.stop()
+        event.prevent_default()
+        key = self.choices[event.option_index][1]
+        if key in SKILL_LABELS:
+            active = set(self.selected).intersection(SKILL_LABELS)
+            active.symmetric_difference_update({key})
+            self.selected = tuple(k for k in SKILL_LABELS if k in active) or ("bare",)
+        else:
+            self.selected = (key,)
+            self.expanded = False
+            self.focus()
+        if self.value == self.selected[0]:
+            self.post_message(self.Changed(self, self.value))
+        else:
+            self.value = self.selected[0]
+        self.sync_choices()
+        self.query_one(SelectOverlay).highlighted = event.option_index
+
+    def on_key(self, event: events.Key) -> None:
+        if self.expanded and event.key == "space":
+            event.stop()
+            event.prevent_default()
+            self.query_one(SelectOverlay).action_select()
+
+
 class SettingSwitch(Checkbox):
     def render(self) -> Content:
         badge = " ВКЛ  " if self.value else " ВЫКЛ "
@@ -371,12 +443,10 @@ class AgentApp(App):
         text-wrap: nowrap; text-overflow: ellipsis;
     }
     #settings { align-horizontal: center; }
-    #skill-picker, #fields, #switches, #utilities, #advanced, #actions {
+    #fields, #switches, #utilities, #advanced, #actions {
         width: 100%; max-width: 84; height: auto;
     }
     #fields, #switches { grid-size: 2; grid-rows: auto; grid-gutter: 1 4; margin-top: 1; }
-    #skill-picker { grid-size: 3; grid-rows: auto; grid-gutter: 1 1; margin-top: 1; }
-    .narrow #skill-picker { grid-size: 1; }
     #fields > Vertical { height: auto; }
     .stack #fields, .stack #switches { grid-size: 1; }
     Label { color: #d4b8ff; text-style: bold; }
@@ -460,25 +530,16 @@ class AgentApp(App):
             with Grid(id="fields"):
                 for key, title, choices in [
                     ("provider", "Провайдер", [("AICrew", "aicrew"), ("OpenRouter", "openrouter")]),
-                    (
-                        "config",
-                        "Конфигурация",
-                        [
-                            ("clarification · скил уточнений", "clarification"),
-                            ("prompt_only · правила в промпте", "prompt_only"),
-                            ("bare · базовый агент", "bare"),
-                            ("Тестирование кода", "testing"),
-                            ("Ревью кода", "review"),
-                            (MULTI, "multi"),
-                            ("Свой YAML", "custom"),
-                        ],
-                    ),
+                    ("config", "Конфигурация", []),
                     ("model", "Модель ответа", [("nemo-think", "nemo-think")]),
                     ("analysis", "Модель уточнений", [("nemo-fast", "nemo-fast")]),
                 ]:
                     with Vertical(id=key + "-field"):
                         yield Label(title, id=key + "-label", name=title)
-                        yield Select(choices, value=choices[0][1], allow_blank=False, id=key)
+                        if key == "config":
+                            yield ConfigSelect()
+                        else:
+                            yield Select(choices, value=choices[0][1], allow_blank=False, id=key)
                         if key == "config":
                             yield PathInput(
                                 placeholder="./configs/bare.yaml · Tab", id="path", classes="hidden"
@@ -486,9 +547,6 @@ class AgentApp(App):
                             yield Static(id="path-hint", classes="hidden path-hint")
                         elif key != "provider":
                             yield Input(placeholder="ID модели", id=key + "-id", classes="hidden")
-            with Grid(id="skill-picker", classes="hidden"):
-                for key, label in SKILL_LABELS.items():
-                    yield SettingSwitch(label, key != "review", id=f"skill-{key}")
             with Grid(id="switches"):
                 yield SettingSwitch("Показывать трассу", True, id="trace")
                 yield SettingSwitch("Кэш ответов", True, id="cache")
@@ -619,17 +677,12 @@ class AgentApp(App):
         self.query_one("#direct", Checkbox).value = provider == "aicrew"
         self.visibility()
 
-    def selected_skills(self) -> list[str]:
-        if self.choice("config") == "multi":
-            return [key for key in SKILL_LABELS if self.checked(f"skill-{key}")]
-        return [self.choice("config")]
-
-    @on(Checkbox.Changed, "#skill-picker Checkbox")
     @on(Select.Changed)
     def visibility(self) -> None:
+        picker = self.query_one(ConfigSelect)
+        picker.sync_choices()
+        selected = picker.selected
         config = self.choice("config")
-        selected = self.selected_skills()
-        self.query_one("#skill-picker").display = config == "multi"
         location = Path.cwd()
         directory = str(location)
         if location.is_relative_to(Path.home()):
@@ -637,18 +690,19 @@ class AgentApp(App):
         summary = Text("\nAgent · Настройка диалога\n", style="bold #c498ff")
         summary.append(directory + "\n", style="#b5a8c9")
         summary.append(
-            {
+            "Сначала ревью, затем тесты без запуска кода."
+            if "review" in selected and "testing" in selected
+            else {
                 "clarification": "Скил уточнит недостающие требования.",
                 "prompt_only": "Уточнениями управляет системный промпт.",
                 "bare": "Запрос сразу получит модель ответа.",
                 "testing": "Подготовить тесты и проверить граничные случаи.",
                 "review": "Найти ошибки и предложить исправления.",
-                "multi": "Выберите скилы ниже. Ревью разрешает только чтение.",
                 "custom": "Параметры будут загружены из YAML.",
             }[config],
             style="not bold #e5dcfa",
         )
-        summary.append("\nTab  выбор поля    Enter  открыть список", style="#90e7e1")
+        summary.append("\nПробел  отметить скил    Esc  закрыть список", style="#90e7e1")
         self.query_one("#summary", Static).update(summary)
         for name in ("write_file", "run_python"):
             switch = self.query_one("#" + name, Checkbox)
@@ -673,10 +727,7 @@ class AgentApp(App):
             ) == "custom"
 
     def arguments(self, check: bool = False) -> list[str]:
-        selected = self.selected_skills()
-        if not selected:
-            raise ValueError("Выберите хотя бы один скил")
-        name, *extra = selected
+        name, *extra = self.query_one(ConfigSelect).selected
         if name == "custom":
             name = self.field("path")
             if not name:

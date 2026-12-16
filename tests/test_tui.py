@@ -424,25 +424,34 @@ def test_multi_skill_picker():
     async def run():
         app = AgentApp()
         async with app.run_test(size=(110, 50)) as pilot:
-            app.query_one("#config", Select).value = "multi"
-            await pilot.pause()
-            assert app.query_one("#skill-picker").display
+            picker = app.query_one("#config", Select)
+            await pilot.click("#config")
+            menu = app.query_one("#config SelectOverlay")
+            await pilot.click(menu, offset=(4, 3))
+            assert picker.expanded
             assert "--config=clarification" in app.arguments()
             assert "--skill=testing" in app.arguments()
             app.query_one("#run_python", Checkbox).value = True
-            await pilot.click("#skill-review")
+            await pilot.press("up", "space")
             assert "--skill=review" in app.arguments(check=True)
             assert app.query_one("#run_python").disabled
             assert "--tool=run_python" not in app.arguments()
-            await pilot.click("#skill-clarification")
+            await pilot.press("up", "enter")
             assert "--config=review" in app.arguments()
             assert not app.query_one("#analysis").display
-            await pilot.click("#skill-review")
+            await pilot.press("down", "space")
             assert "--config=testing" in app.arguments()
             assert not app.query_one("#run_python").disabled
-            await pilot.click("#skill-testing")
-            with pytest.raises(ValueError, match="хотя бы один"):
-                app.arguments()
+            await pilot.press("down", "space", "escape")
+            assert not picker.expanded
+            assert "--config=bare" in app.arguments()
+            await pilot.click("#config")
+            await pilot.press("home", "space", "down", "space", "escape")
+            assert "--skill=review" in app.arguments()
+            await pilot.click("#config")
+            await pilot.press("end", "up", "enter")
+            assert "--config=prompt_only" in app.arguments()
+            assert not any(a.startswith("--skill=") for a in app.arguments())
 
     asyncio.run(run())
 
