@@ -69,6 +69,9 @@ def _format_trace(events: list[Event], elapsed_ms: int, usage: Usage | None) -> 
             "questions",
             "path",
             "outcome",
+            "environment",
+            "command",
+            "diagnosis",
             "exit_code",
             "type",
         ):
@@ -95,7 +98,20 @@ def _safe_event(event: Event, tools: list[str]) -> dict:
         data.update(
             {
                 k: event.data[k]
-                for k in ("exit_code", "outcome", "tests", "truncated", "verified", "bytes")
+                for k in (
+                    "environment",
+                    "diagnosis",
+                    "interpreter",
+                    "command",
+                    "working_directory",
+                    "replaced",
+                    "exit_code",
+                    "outcome",
+                    "tests",
+                    "truncated",
+                    "verified",
+                    "bytes",
+                )
                 if k in event.data
             }
         )
@@ -310,9 +326,12 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"Лимит вызовов на ход: {config.max_tool_calls}")
             return 0
 
-        cache_enabled = not args.no_cache and not {"write_file", "run_python"}.intersection(
-            config.tools
-        )
+        cache_enabled = not args.no_cache and not {
+            "write_file",
+            "run_python",
+            "run_tests",
+            "fix_source",
+        }.intersection(config.tools)
         client_class = AICrewLLM if args.provider == "aicrew" else OpenAICompatLLM
         cache_dir = args.cache_dir / "aicrew" if args.provider == "aicrew" else args.cache_dir
         llm_client = CachedLLM(

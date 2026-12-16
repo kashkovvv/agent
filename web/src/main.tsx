@@ -100,6 +100,7 @@ function Configure({
       model,
       analysis: p === "aicrew" ? "nemo-fast" : model,
       files: false,
+      execute_tests: false,
     });
   }
   return (
@@ -160,7 +161,32 @@ function Configure({
               />
             </label>
           ))}
-          {info.workspace ? (
+          {info.runtime && (
+            <label className="row">
+              <input
+                type="checkbox"
+                checked={next.execute_tests}
+                onChange={(e) =>
+                  set({
+                    ...next,
+                    execute_tests: e.target.checked,
+                    files: false,
+                    skills:
+                      e.target.checked && !next.skills.includes("testing")
+                        ? [...next.skills, "testing"]
+                        : next.skills,
+                  })
+                }
+              />
+              Отдельный проект · создание файлов, pytest и исправление кода
+            </label>
+          )}
+          {next.execute_tests ? (
+            <p>
+              Проект сохраняется на диске после удаления чата. Код выполняется
+              без сети в режиме чтения.
+            </p>
+          ) : info.workspace ? (
             <label className="row">
               <input
                 type="checkbox"
@@ -365,6 +391,7 @@ function App() {
     if (current) return;
     configure({
       ...config,
+      execute_tests: config.execute_tests && n !== "testing",
       skills: config.skills.includes(n)
         ? config.skills.filter((s) => s !== n)
         : [...config.skills, n],
@@ -375,6 +402,7 @@ function App() {
     configure({
       ...config,
       example: n,
+      execute_tests: config.execute_tests && n === "testing",
       skills:
         n === "clarification"
           ? [n]
@@ -385,7 +413,9 @@ function App() {
     setDraft(
       n === "clarification" && !demo
         ? "Реализуй поиск по записям. Сначала уточни у меня требования к данным и критерию поиска."
-        : info.examples[n],
+        : config.execute_tests && n === "testing"
+          ? "Создай Python-модуль с функциями сложения, деления и вычисления факториала. Сохрани модуль и тесты pytest, запусти их и исправь найденные ошибки реализации."
+          : info.examples[n],
     );
     input.current?.focus();
   }

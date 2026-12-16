@@ -18,7 +18,15 @@ class TestingSkill(CodeSkill):
         self.prepare(turn)
         if framework := self.options.get("framework"):
             turn.notes.append(f"Предпочтительный тестовый фреймворк — {framework}.")
-        if "run_python" in turn.tools:
+        if "run_tests" in turn.tools:
+            turn.notes.append(
+                "Доступен изолированный pytest. Когда просят создать проект, запиши реализацию, зависимости в requirements.txt и тесты отдельными файлами. Для запуска вызови run_tests с {}. Не имитируй действия. Изучи traceback, укажи причину и повтори run_tests после правки. Максимум три запуска. Не изменяй существующие тесты или их ожидания."
+            )
+            if "fix_source" in turn.tools:
+                turn.notes.append(
+                    "Исключение из запрета правок: если пользователь просит исправить реализацию, прочитай её через read_file и после падения pytest вызови fix_source, затем run_tests."
+                )
+        elif "run_python" in turn.tools:
             turn.notes.append(
                 "Самодостаточные проверки на Python выполни через run_python, если пользователь "
                 "не запретил запуск. При ошибке различай сбой окружения и падение проверки. "

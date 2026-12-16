@@ -8,6 +8,7 @@ import sys
 from io import BufferedReader
 from pathlib import Path
 from threading import Thread
+from time import monotonic
 
 OUTPUT_LIMIT = 8192
 
@@ -76,6 +77,11 @@ exec(compile(sys.argv.pop(1), '<string>', 'exec'))
         )
     else:
         command.append(code)
+    return capture(workspace, command, env, timeout)
+
+
+def capture(workspace: Path, command: list[str], env: dict[str, str], timeout: float) -> dict:
+    started = monotonic()
     proc = subprocess.Popen(
         command,
         cwd=workspace,
@@ -114,5 +120,11 @@ exec(compile(sys.argv.pop(1), '<string>', 'exec'))
     tests = None if timed_out else test_summary(text["stderr"]) or test_summary(text["stdout"])
     outcome = "timeout" if timed_out else "nonzero" if proc.returncode else "completed"
     return dict(
-        **text, exit_code=proc.returncode, outcome=outcome, truncated=truncated, tests=tests
+        **text,
+        timed_out=timed_out,
+        duration_ms=round((monotonic() - started) * 1000),
+        exit_code=proc.returncode,
+        outcome=outcome,
+        truncated=truncated,
+        tests=tests,
     )

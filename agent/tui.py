@@ -621,6 +621,10 @@ class AgentApp(App):
                     yield SettingSwitch("Показывать содержимое каталогов", id="list_directory")
                     yield SettingSwitch("Читать файлы", id="read_file")
                     yield SettingSwitch("Создавать и перезаписывать файлы", id="write_file")
+                    yield SettingSwitch("Запускать pytest в .venv (Linux, bwrap)", id="run_tests")
+                    yield SettingSwitch(
+                        "Исправлять исходники после провала pytest", id="fix_source"
+                    )
                     yield SettingSwitch("Выполнять Python без песочницы", id="run_python")
                 for key, title in [
                     ("timeout", "Таймаут в секундах · 60"),
@@ -757,7 +761,7 @@ class AgentApp(App):
         )
         summary.append("\nПробел  отметить скил    Esc  закрыть список", style="#90e7e1")
         self.query_one("#summary", Static).update(summary)
-        for name in ("write_file", "run_python"):
+        for name in ("write_file", "run_python", "run_tests", "fix_source"):
             switch = self.query_one("#" + name, Checkbox)
             switch.disabled = "review" in selected and "testing" not in selected
             if switch.disabled:

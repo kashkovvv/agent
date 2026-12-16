@@ -160,6 +160,12 @@ function Questions({
 function phase(run: Run) {
   const a = run.active;
   if (!a) return "Обработка запроса";
+  if (a.name === "run_tests")
+    return a.phase === "install"
+      ? "Установка зависимостей"
+      : a.phase === "execute"
+        ? "Запуск pytest"
+        : "Подготовка окружения";
   if (a.kind === "tool") return a.name;
   if (a.skill) return skills[a.skill as Skill]?.label || a.skill;
   return a.phase === "analysis" ? "Анализ требований" : "Подготовка ответа";
@@ -252,6 +258,41 @@ export function Turn({
   );
 }
 
+function TestReport({ data }: { data: Trace["data"] }) {
+  const tests = data.tests;
+  return (
+    <div className="data">
+      {data.environment && (
+        <div>
+          Окружение ·{" "}
+          {(
+            {
+              created: "создано",
+              reused: "использовано повторно",
+              unavailable: "недоступно",
+              install_failed: "ошибка установки",
+            } as Record<string, string>
+          )[data.environment] || data.environment}
+        </div>
+      )}
+      {!!data.dependencies?.length && (
+        <div>Зависимости · {data.dependencies.join(", ")}</div>
+      )}
+      {data.command && <code>{data.command}</code>}
+      {data.exit_code !== undefined && <div>Код выхода · {data.exit_code}</div>}
+      {tests && (
+        <div>
+          Пройдено {tests.passed} из {tests.total} · падений {tests.failed} ·
+          ошибок {tests.errors} · пропусков {tests.skipped}
+        </div>
+      )}
+      {data.cases?.map((name, i) => (
+        <div key={i}>{name}</div>
+      ))}
+      {data.diagnosis && <div>{data.diagnosis}</div>}
+    </div>
+  );
+}
 function TraceRow({ event: e }: { event: Trace }) {
   const skill = e.kind === "skill" ? skills[e.name as Skill] : undefined;
   const Icon =
@@ -273,7 +314,7 @@ function TraceRow({ event: e }: { event: Trace }) {
               : "До генерации"
             : "После генерации"
       : e.kind === "tool"
-        ? "Инструмент"
+        ? data.path || data.diagnosis || "Инструмент"
         : data.role === "skill"
           ? "Модель скиллов"
           : "Основная модель";
@@ -293,21 +334,25 @@ function TraceRow({ event: e }: { event: Trace }) {
         <small className="push">{ms(e.ms)}</small>
         <ChevronRight />
       </summary>
-      <div className="data">
-        <div>
-          {e.kind} / {e.status}
-        </div>
-        {Object.entries(data).map(([k, v]) => (
-          <div key={k}>
-            {k} = {String(v)}
-          </div>
-        ))}
-        {e.usage && (
+      {e.name === "run_tests" && data.environment ? (
+        <TestReport data={data} />
+      ) : (
+        <div className="data">
           <div>
-            Токены {e.usage.input_tokens} / {e.usage.output_tokens}
+            {e.kind} / {e.status}
           </div>
-        )}
-      </div>
+          {Object.entries(data).map(([k, v]) => (
+            <div key={k}>
+              {k} = {typeof v === "object" ? JSON.stringify(v) : String(v)}
+            </div>
+          ))}
+          {e.usage && (
+            <div>
+              Токены {e.usage.input_tokens} / {e.usage.output_tokens}
+            </div>
+          )}
+        </div>
+      )}
     </details>
   );
 }
@@ -381,6 +426,9 @@ export function Inspector({
             </div>
           )}
           <hr />
+          {session?.settings.execute_tests && (
+            <p className="data">Папка проекта · {session.id}</p>
+          )}
           <h3>Ход выполнения</h3>
           <div className="timeline">
             {run.events.map((e, i) => (

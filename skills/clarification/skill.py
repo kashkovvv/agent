@@ -121,7 +121,7 @@ class ClarificationSkill(Skill):
             state.resolved = prior.resolved.copy()
             state.count = prior.count
         # Default to read-only if analysis fails or permissions remain ambiguous.
-        turn.denied_tools.update({"write_file", "run_python"})
+        turn.denied_tools.update({"write_file", "run_python", "run_tests", "fix_source"})
         result = analyze(
             turn, state.request, asked=state.asked, confirming=bool(state.confirmation_notes)
         )
@@ -133,7 +133,7 @@ class ClarificationSkill(Skill):
             state = Dialogue(turn.user_text)
         if result.intent == "confirm":
             if state.protected:
-                turn.denied_tools.update({"write_file", "run_python"})
+                turn.denied_tools.update({"write_file", "run_python", "run_tests", "fix_source"})
             turn.notes.extend(state.confirmation_notes)
             return Continue()
 
@@ -170,7 +170,7 @@ class ClarificationSkill(Skill):
             notes.append("Не задавай больше вопросов. Обозначь ограничения результата.")
         state.protected = any(d.security for d in decisions)
         if state.protected:
-            turn.denied_tools.update({"write_file", "run_python"})
+            turn.denied_tools.update({"write_file", "run_python", "run_tests", "fix_source"})
             notes.append("Нет подтверждения прав. Не выполняй действия, требующие этих прав.")
         if (
             self.options.get("confirm_summary")

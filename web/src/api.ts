@@ -6,6 +6,7 @@ export type Settings = {
   analysis: string;
   skills: Skill[];
   files: boolean;
+  execute_tests: boolean;
   example: Skill;
 };
 export type Info = {
@@ -13,6 +14,7 @@ export type Info = {
   examples: Record<Skill, string>;
   configured: Record<string, boolean>;
   workspace: string | null;
+  runtime: boolean;
 };
 export type Trace = {
   kind: string;
@@ -25,6 +27,20 @@ export type Trace = {
     changed?: boolean;
     role?: string;
     bytes?: number;
+    diagnosis?: string;
+    environment?: string;
+    exit_code?: number;
+    command?: string;
+    dependencies?: string[];
+    cases?: string[];
+    tests?: {
+      total: number;
+      passed: number;
+      failed: number;
+      errors: number;
+      skipped: number;
+    };
+    path?: string;
   };
   usage?: { input_tokens: number; output_tokens: number };
 };
@@ -45,6 +61,7 @@ export const defaults: Settings = {
   analysis: "nemo-fast",
   skills: ["clarification"],
   files: false,
+  execute_tests: false,
   example: "clarification",
 };
 export async function api<T>(

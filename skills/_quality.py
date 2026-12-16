@@ -1,5 +1,6 @@
 """Shared input handling and per-turn tool evidence for code quality skills."""
 
+import re
 from collections import Counter
 from pathlib import Path
 
@@ -53,6 +54,8 @@ class CodeSkill(Skill):
             ("read_file", "Чтение"),
             ("write_file", "Запись"),
             ("run_python", "Python"),
+            ("run_tests", "pytest"),
+            ("fix_source", "Исправление"),
         ):
             ok, errors = counts[name, "ok"], counts[name, "error"]
             if ok or errors:
@@ -60,27 +63,60 @@ class CodeSkill(Skill):
         runs = [
             e.data
             for e in turn.trace[start:]
-            if e.kind == "tool" and e.name == "run_python" and "exit_code" in e.data
+            if e.kind == "tool"
+            and e.name in {"run_python", "run_tests"}
+            and "exit_code" in e.data
+            and e.data.get("environment") != "install_failed"
         ]
         for run in runs:
-            lines.append(f"Код выхода {run['exit_code']} ({run['outcome']})")
+            lines.append(f"Код выхода {run['exit_code']} ({run.get('diagnosis', run['outcome'])})")
             if summary := run.get("tests"):
                 lines.append(
                     f"Тестов {summary['total']}, прошло {summary['passed']}, падений {summary['failed']}, ошибок {summary['errors']}"
                 )
             else:
                 lines.append("Итог тестов не подтверждён")
-        if (self.idle_tool == "run_python" and not runs) or not (
-            counts[self.idle_tool, "ok"] or counts[self.idle_tool, "error"]
-        ):
+        if self.name == "testing":
+            if not runs:
+                lines.append(self.idle_message)
+            results = [
+                e
+                for e in turn.trace[start:]
+                if e.kind == "tool"
+                and (
+                    e.name == "run_tests"
+                    or (e.name in {"fix_source", "write_file"} and e.status == "ok")
+                )
+            ]
+            verified = bool(results and results[-1].data.get("diagnosis") == "passed")
+            if "run_tests" in turn.tools and not verified:
+                lines.append("Успех pytest для текущей версии не подтверждён")
+            if not verified:
+                reply = re.sub(
+                    r"(?im)^(?![ \t]*(?:# |def |assert |print\())[^\n]*(?:all (?:\d+ )?tests (?:have )?passed|все (?:\d+ )?тесты? (?:успешно )?(?:прошли|пройдены)|все \d+ тестов пройдены|\d+ passed\b)[^\n]*$",
+                    "Успех тестов не подтверждён Harness.",
+                    reply,
+                )
+        elif not counts["read_file", "ok"]:
             lines.append(self.idle_message)
+            if counts["read_file", "error"]:
+                return (
+                    "> Инструменты за ход · "
+                    + " · ".join(lines)
+                    + "\n\nРевью файлов не состоялось. Проверьте путь и доступ к файлам."
+                )
         if (
             self.name == "testing"
             and "review" in turn.skills
             and not any(name == "read_file" for name, _ in counts)
         ):
             lines.append("Файлы не читались")
-        if not counts["write_file", "ok"] and self.name == "testing":
+        if (
+            not counts["write_file", "ok"]
+            and not counts["fix_source", "ok"]
+            and self.name == "testing"
+            and "write_file" in turn.tools
+        ):
             lines.append("Запись через write_file не подтверждена")
         if counts["limit", "error"]:
             lines.append("Достигнут лимит вызовов")
