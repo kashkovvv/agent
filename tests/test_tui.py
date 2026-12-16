@@ -327,6 +327,14 @@ def test_offline_tool_check_and_provider_change(tmp_path, monkeypatch) -> None:
                 assert not app.query_one("#analysis").display
                 assert f"--config={mode}" in app.arguments()
                 assert not any(arg.startswith("--analysis") for arg in app.arguments())
+            assert "--tool=read_file" in app.arguments()
+            for name in ("run_python", "write_file"):
+                assert app.query_one("#" + name).disabled
+                assert not app.checked(name)
+            app.query_one("#config", Select).value = "testing"
+            await pilot.pause()
+            assert not app.query_one("#run_python").disabled
+            assert not app.checked("run_python")
 
     asyncio.run(run())
 

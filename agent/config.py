@@ -10,7 +10,8 @@ import yaml
 from agent.agent import Agent
 from agent.tools import DEFAULT_MAX_TOOL_CALLS, TOOL_REGISTRY
 from agent.types import LLMClient, Skill
-from skills.code_quality import ReviewSkill, TestingSkill
+from skills.review import ReviewSkill
+from skills.testing import TestingSkill
 
 CONFIG_DIR = Path(__file__).resolve().parents[1] / "configs"
 

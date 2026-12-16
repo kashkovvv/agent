@@ -530,11 +530,15 @@ class AgentApp(App):
     def toggle_advanced(self) -> None:
         advanced = self.query_one("#advanced")
         advanced.display = not advanced.display
+        self.update_options_label()
+        if advanced.display:
+            self.query_one("#read_file").focus()
+
+    def update_options_label(self) -> None:
+        advanced = self.query_one("#advanced")
         count = sum(self.checked(key) for key in TOOL_REGISTRY)
         closed = f"Опции · инструментов {count}" if count else "Опции и инструменты"
         self.query_one("#more", Button).label = "Скрыть опции" if advanced.display else closed
-        if advanced.display:
-            self.query_one("#read_file").focus()
 
     async def on_event(self, event: events.Event) -> None:
         # Keep keyboard focus intact while the pointer previews another control.
@@ -613,8 +617,16 @@ class AgentApp(App):
         )
         summary.append("\nTab  выбор поля    Enter  открыть список", style="#90e7e1")
         self.query_one("#summary", Static).update(summary)
+        for name in ("write_file", "run_python"):
+            switch = self.query_one("#" + name, Checkbox)
+            switch.disabled = config == "review"
+            if switch.disabled:
+                switch.value = False
+        self.update_options_label()
         self.query_one("#tool-info", Static).update(
-            "Нужна модель с поддержкой инструментов. Данные файлов могут попасть в модель. "
+            "Ревью работает только на чтение. Данные файлов могут попасть в модель."
+            if config == "review"
+            else "Нужна модель с поддержкой инструментов. Данные файлов могут попасть в модель. "
             "Разрешайте выполнение кода только в изолированной среде."
         )
         skills = config in ("clarification", "custom")

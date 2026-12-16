@@ -83,6 +83,7 @@ class Continue:
 
 class Skill:
     name = "base"
+    allowed_tools: frozenset[str] | None = None
 
     def __init__(self, **options) -> None:
         self.options = options

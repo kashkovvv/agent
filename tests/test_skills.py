@@ -34,7 +34,9 @@ def test_testing_skill_reports_real_python_output(tmp_path):
     }
     fake = FakeLLM([LLMResponse("", tool_calls=[call]), "Проверка пройдена"])
     agent = build_agent(config, fake, workspace=tmp_path)
-    assert agent.send("Проверь сложение") == "Проверка пройдена"
+    reply = agent.send("Проверь сложение")
+    assert reply.endswith("Проверка пройдена")
+    assert "Python — успешно 1, ошибок 0" in reply
     assert "run_python" in fake.calls[0].messages[0]["content"]
     assert "stdout:\n42" in fake.calls[1].messages[-1]["content"]
     assert [event.kind for event in agent.trace] == [
@@ -55,7 +57,7 @@ def test_quality_skills_do_not_grant_tools_or_call_an_extra_model():
     ]:
         fake = FakeLLM(["Ответ"])
         agent = build_agent(mode, fake)
-        assert agent.send("Проверь код") == "Ответ"
+        assert agent.send("Проверь код").endswith("Ответ")
         assert len(fake.calls) == 1
         assert fake.calls[0].tools is None
         assert instruction in fake.calls[0].messages[0]["content"]

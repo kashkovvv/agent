@@ -372,7 +372,9 @@ def test_aicrew_interleaved_calls_roundtrip(monkeypatch, tmp_path):
     config.tools = ["read_file"]
     config.max_tool_calls = 2
     agent = build_agent(config, AICrewLLM("test"), workspace=tmp_path)
-    assert agent.send("Сравни файлы") == "Готово"
+    reply = agent.send("Сравни файлы")
+    assert reply.endswith("Готово")
+    assert "Чтение — успешно 2, ошибок 0" in reply
     first, second = [call.kwargs for call in create.call_args_list]
     assert first["tools"][0]["function"]["name"] == "read_file"
     assert "extra_body" not in first and "tool_choice" not in first

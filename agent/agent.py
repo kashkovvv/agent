@@ -36,6 +36,13 @@ class Agent(AgentProtocol):
         self.system_prompt = system_prompt
         self.skills = tuple(skills)
         self._skills_states: list[dict] = [{} for _ in self.skills]
+        for skill in self.skills:
+            if skill.allowed_tools is not None:
+                forbidden = {tool.name for tool in tools or ()} - skill.allowed_tools
+                if forbidden:
+                    raise ValueError(
+                        f"Скил {skill.name} запрещает инструменты: {', '.join(sorted(forbidden))}"
+                    )
         self._tool_runner = ToolRunner(tools, Path(workspace), max_tool_calls) if tools else None
 
         self._llm_client = TracedLLM(llm_client=llm_client, trace=self.trace)
