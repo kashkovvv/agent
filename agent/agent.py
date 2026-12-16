@@ -7,6 +7,7 @@ from time import perf_counter
 from openai import APITimeoutError, RateLimitError
 
 from agent.llm import TracedLLM
+from agent.progress import stage
 from agent.tools import DEFAULT_MAX_TOOL_CALLS, Tool, ToolRunner
 from agent.types import (
     AgentProtocol,
@@ -127,6 +128,7 @@ class Agent(AgentProtocol):
 
     def _run_before(self, skill: Skill, turn: Turn) -> Reply | Continue:
         notes_before = turn.notes.copy()
+        stage("skill", skill.name, "before")
         event = Event(kind="skill", name=skill.name, data={"hook": "before"})
         start_index = len(self.trace)
         started = perf_counter()
@@ -160,6 +162,7 @@ class Agent(AgentProtocol):
             self.trace.append(event)
 
     def _run_after(self, skill: Skill, turn: Turn, reply: str) -> str:
+        stage("skill", skill.name, "after")
         event = Event(kind="skill", name=skill.name, data={"hook": "after"})
         start_index = len(self.trace)
         started = perf_counter()

@@ -19,6 +19,7 @@ from openai.types.chat import (
 )
 from openai.types.shared_params import ResponseFormatJSONSchema
 
+from agent.progress import observer, stage
 from agent.types import (
     Event,
     LLMClient,
@@ -146,6 +147,11 @@ class TracedLLM:
         temperature: float = 0.0,
         **tool_options: Unpack[ToolOptions],
     ) -> LLMResponse:
+        stage(
+            "llm_client",
+            self._model_name,
+            "analysis" if json_schema else self._role or "generation",
+        )
         started = perf_counter()
         event = Event(kind="llm_client", name=self._model_name)
         if self._role is not None:
@@ -317,6 +323,12 @@ class AICrewLLM:
                     choice = chunk.choices[0]
                     if choice.delta.content:
                         parts.append(choice.delta.content)
+                        if (
+                            json_schema is None
+                            and not options.get("tools")
+                            and (listener := observer.get())
+                        ):
+                            listener.token(choice.delta.content)
                     for delta in getattr(choice.delta, "tool_calls", None) or []:
                         call = calls.setdefault(
                             delta.index,

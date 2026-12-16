@@ -10,6 +10,7 @@ from tempfile import NamedTemporaryFile
 from time import perf_counter
 
 from agent.execution import execute
+from agent.progress import stage
 from agent.types import Event, Message, ToolLLMClient, ToolOptions
 
 DEFAULT_MAX_TOOL_CALLS = 12
@@ -258,6 +259,7 @@ class ToolRunner:
             tool = self.tools.get(name)
             if tool is None:
                 raise ValueError(f"Unknown or disabled tool: {name}")
+            stage("tool", name)
             arguments = json.loads(function.get("arguments", ""))
             if not isinstance(arguments, dict):
                 raise TypeError("Tool arguments must be a JSON object")
