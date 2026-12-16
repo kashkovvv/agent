@@ -323,3 +323,25 @@ def test_offline_tool_check_and_provider_change(tmp_path, monkeypatch) -> None:
             assert not any(arg.startswith("--tool=") for arg in app.arguments())
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("width", [48, 84, 184])
+def test_advanced_fields_align_with_buttons(width: int) -> None:
+    async def run() -> None:
+        app = AgentApp()
+        async with app.run_test(size=(width, 60)) as pilot:
+            await pilot.click("#more")
+            await pilot.pause()
+            left = app.query_one("#more").region.x
+            right = app.query_one("#check").region.right
+            previous = app.query_one("#tool-info").region
+            for key in ("timeout", "trace-file", "cache-dir", "workspace"):
+                label = app.query_one(f"#{key}-label").region
+                field = app.query_one(f"#{key}").region
+                assert label.x == field.x == left
+                assert field.right == right
+                assert label.y == previous.bottom + 1
+                assert field.y == label.bottom
+                previous = field
+
+    asyncio.run(run())

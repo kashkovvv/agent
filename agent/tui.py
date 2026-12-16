@@ -249,10 +249,11 @@ class AgentApp(App):
     #fields > Vertical { height: auto; }
     .stack #fields, .stack #switches { grid-size: 1; }
     Label { color: #d4b8ff; text-style: bold; }
-    #advanced Label { margin-top: 1; }
-    #fields Label, #advanced Label { margin-bottom: 1; }
-    #utilities { height: 1; margin-top: 1; align-horizontal: center; }
-    #utilities Button { margin: 0 1; width: 1fr; }
+    #advanced Label { margin: 1 0 0 0; }
+    #fields Label { margin-bottom: 1; }
+    #utilities { height: 1; margin-top: 1; grid-size: 2; grid-gutter: 0 4; }
+    #utilities Button { margin: 0; width: 100%; }
+    .stack #utilities { grid-size: 1; grid-gutter: 1 0; height: 3; }
     #check-result { width: 100%; max-width: 84; height: auto; margin-top: 1; color: #90e7e1; }
     #check-result.failed { color: #ffa89c; }
     #tools { height: auto; }
@@ -353,7 +354,7 @@ class AgentApp(App):
                 yield SettingSwitch(
                     "Без рассуждений", id="fast", tooltip="Без рассуждений при анализе"
                 )
-            with Horizontal(id="utilities"):
+            with Grid(id="utilities"):
                 yield Button(
                     "Опции и инструменты",
                     id="more",
@@ -377,7 +378,7 @@ class AgentApp(App):
                     ("cache-dir", "Каталог кэша"),
                     ("workspace", "Рабочая папка инструментов"),
                 ]:
-                    yield Label(title, name=title)
+                    yield Label(title, id=key + "-label")
                     yield Input(id=key, placeholder=title)
             with Horizontal(id="actions"):
                 yield Button(
