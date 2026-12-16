@@ -1,0 +1,69 @@
+export type Skill = "clarification" | "testing" | "review";
+export type Provider = "aicrew" | "openrouter" | "demo";
+export type Settings = {
+  provider: Provider;
+  model: string;
+  analysis: string;
+  skills: Skill[];
+  files: boolean;
+  example: Skill;
+};
+export type Info = {
+  models: Record<Exclude<Provider, "demo">, string[]>;
+  examples: Record<Skill, string>;
+  configured: Record<string, boolean>;
+  workspace: string | null;
+};
+export type Trace = {
+  kind: string;
+  name: string;
+  status: string;
+  ms: number;
+  data: {
+    hook?: string;
+    decision?: string;
+    changed?: boolean;
+    role?: string;
+    bytes?: number;
+  };
+  usage?: { input_tokens: number; output_tokens: number };
+};
+export type Run = {
+  text: string;
+  status: "running" | "waiting" | "done" | "error" | "cancelled";
+  reply: string;
+  questions: string[];
+  error: string;
+  events: Trace[];
+  active?: { kind: string; name: string; phase: string; skill: string };
+  ms: number;
+};
+export type Session = { id: string; settings: Settings; runs: Run[] };
+export const defaults: Settings = {
+  provider: "aicrew",
+  model: "nemo-think",
+  analysis: "nemo-fast",
+  skills: ["clarification"],
+  files: false,
+  example: "clarification",
+};
+export async function api<T>(
+  path: string,
+  body?: unknown,
+  method = body ? "POST" : "GET",
+): Promise<T> {
+  const res = await fetch("/api/" + path, {
+    method,
+    headers: { "X-Harness": "1", "Content-Type": "application/json" },
+    body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(10000),
+  });
+  const result = await res.json();
+  if (!res.ok)
+    throw new Error(
+      typeof result.detail === "string"
+        ? result.detail
+        : "Проверьте параметры и размер сообщения.",
+    );
+  return result;
+}
