@@ -1,3 +1,5 @@
+import json
+
 from agent.llm import FakeLLM
 from agent.types import Continue, Skill, Turn
 
@@ -38,7 +40,7 @@ def test_testing_skill_reports_real_python_output(tmp_path):
     assert reply.endswith("Проверка пройдена")
     assert "Python — успешно 1, ошибок 0" in reply
     assert "run_python" in fake.calls[0].messages[0]["content"]
-    assert "stdout:\n42" in fake.calls[1].messages[-1]["content"]
+    assert json.loads(fake.calls[1].messages[-1]["content"])["stdout"] == "42\n"
     assert [event.kind for event in agent.trace] == [
         "skill",
         "llm_client",

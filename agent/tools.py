@@ -2,16 +2,18 @@
 
 import json
 import os
-import subprocess
-import sys
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from time import perf_counter
 
+from agent.execution import execute
 from agent.types import Event, Message, ToolLLMClient, ToolOptions
 
-DEFAULT_MAX_TOOL_CALLS = 4
+DEFAULT_MAX_TOOL_CALLS = 12
+MAX_BYTES = 65536
 PYTHON_TIMEOUT = 10
 TOOL_LIMIT_REPLY = "Достигнут лимит вызовов инструментов для этого хода."
 
@@ -21,7 +23,7 @@ class Tool:
     name: str
     description: str
     parameters: dict
-    run: Callable[..., str]
+    run: Callable[..., str | dict]
 
     def definition(self) -> dict:
         return {
@@ -35,54 +37,83 @@ class Tool:
 
 
 def _workspace_path(workspace: Path, path: str) -> Path:
+    if not isinstance(path, str) or not path.strip():
+        raise ValueError("Expected a non-empty workspace path")
+    workspace = workspace.resolve()
     relative = Path(path)
-    if relative.is_absolute():
-        raise ValueError("Use a relative workspace path")
-    target = (workspace / relative).resolve()
-    if not target.is_relative_to(workspace):
+    if relative.is_absolute() or ".." in relative.parts:
+        raise ValueError("Use a relative workspace path without ..")
+    target = workspace
+    for part in relative.parts:
+        target /= part
+        if target.is_symlink() or part in {".git", ".aws", ".ssh"} or part.startswith(".env"):
+            raise ValueError("Restricted workspace path or symbolic link")
+    if not target.resolve().is_relative_to(workspace):
         raise ValueError("Path is outside the workspace")
     return target
 
 
+def list_directory(workspace: Path, *, path: str) -> dict:
+    root = _workspace_path(workspace, path)
+    entries = []
+    with os.scandir(root) as items:
+        for entry in islice(items, 201):
+            kind = "link" if entry.is_symlink() else "directory" if entry.is_dir() else "file"
+            entries.append({"name": entry.name, "kind": kind})
+    return {
+        "path": path,
+        "entries": sorted(entries[:200], key=lambda e: e["name"]),
+        "truncated": len(entries) > 200,
+    }
+
+
 def read_file(workspace: Path, *, path: str) -> str:
-    return _workspace_path(workspace, path).read_text(encoding="utf-8")
+    target = _workspace_path(workspace, path)
+    if target.is_dir():
+        raise IsADirectoryError(f"{path}: use list_directory")
+    if not target.is_file():
+        raise FileNotFoundError(f"Not a regular file: {path}")
+    with target.open("rb") as stream:
+        raw = stream.read(MAX_BYTES + 1)
+    if len(raw) > MAX_BYTES:
+        raise ValueError(f"File exceeds {MAX_BYTES} bytes")
+    if b"\0" in raw:
+        raise ValueError("Binary file")
+    return raw.decode("utf-8")
 
 
-def write_file(workspace: Path, *, path: str, content: str) -> str:
+def write_file(workspace: Path, *, path: str, content: str, create_only: bool = False) -> dict:
     if not isinstance(content, str):
         raise TypeError("content must be a string")
+    raw = content.encode("utf-8")
+    if len(raw) > MAX_BYTES or b"\0" in raw:
+        raise ValueError("Expected bounded UTF-8 text")
     target = _workspace_path(workspace, path)
+    existed = target.exists()
+    if existed:
+        if create_only:
+            raise FileExistsError("Existing files protected during testing")
+        read_file(workspace, path=path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(content, encoding="utf-8")
-    return f"Wrote {target.relative_to(workspace)}"
+    with NamedTemporaryFile(dir=target.parent, delete=False) as stream:
+        temp = Path(stream.name)
+        try:
+            stream.write(raw)
+            stream.close()
+            if existed:
+                temp.chmod(target.stat().st_mode & 0o777)
+                temp.replace(target)
+            else:
+                os.link(temp, target)
+        finally:
+            temp.unlink(missing_ok=True)
+    if target.read_bytes() != raw:
+        raise OSError("Write verification failed")
+    return {"path": path, "bytes": len(raw), "verified": True, "replaced": existed}
 
 
-def run_python(workspace: Path, *, code: str) -> str:
-    if not isinstance(code, str):
-        raise TypeError("code must be a string")
-    # Keep parent environment variables, including API credentials, out of the child.
-    env = {name: os.environ[name] for name in ("SystemRoot",) if name in os.environ}
-    try:
-        result = subprocess.run(
-            [sys.executable, "-X", "utf8", "-s", "-c", code],
-            cwd=workspace,
-            check=False,
-            env=env,
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=PYTHON_TIMEOUT,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise RuntimeError(f"Python execution timed out after {PYTHON_TIMEOUT}s") from exc
-
-    output = (
-        f"Exit code: {result.returncode}\n"
-        f"stdout:\n{result.stdout[:8000]}\nstderr:\n{result.stderr[:8000]}"
-    )
-    if result.returncode:
-        raise RuntimeError(output)
-    return output
+def run_python(workspace: Path, *, code: str) -> dict:
+    return execute(workspace, code, PYTHON_TIMEOUT)
 
 
 def _string_parameters(*names: str) -> dict:
@@ -95,6 +126,12 @@ def _string_parameters(*names: str) -> dict:
 
 
 TOOL_REGISTRY = {
+    "list_directory": Tool(
+        "list_directory",
+        "List a workspace directory, use . for root.",
+        _string_parameters("path"),
+        list_directory,
+    ),
     "read_file": Tool(
         "read_file", "Read a UTF-8 file in the workspace.", _string_parameters("path"), read_file
     ),
@@ -111,19 +148,23 @@ TOOL_REGISTRY = {
 
 
 class ToolRunner:
-    def __init__(self, tools: Iterable[Tool], workspace: Path, max_calls: int) -> None:
+    def __init__(
+        self, tools: Iterable[Tool], workspace: Path, max_calls: int, *, create_only: bool = False
+    ) -> None:
         if type(max_calls) is not int or max_calls < 1:
             raise ValueError("max_tool_calls must be a positive integer")
         self.tools = {tool.name: tool for tool in tools}
         self.workspace = workspace.resolve()
         if not self.workspace.is_dir():
             raise ValueError(f"Tool workspace is not a directory: {self.workspace}")
+        self.create_only = create_only
         self.max_calls = max_calls
         self.definitions = [tool.definition() for tool in self.tools.values()]
 
     def complete(
         self, llm_client: ToolLLMClient, messages: list[Message], trace: list[Event]
     ) -> str:
+        failed: set[str] = set()
         remaining = self.max_calls
         messages = messages.copy()
         while True:
@@ -158,7 +199,7 @@ class ToolRunner:
             messages.append(request)
             for call in calls:
                 if remaining > 0:
-                    result = self._run(call, trace)
+                    result = self._run(call, trace, failed)
                     remaining -= 1
                 else:
                     result = TOOL_LIMIT_REPLY
@@ -172,11 +213,12 @@ class ToolRunner:
                     )
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
 
-    def _run(self, call: dict, trace: list[Event]) -> str:
+    def _run(self, call: dict, trace: list[Event], failed: set[str]) -> str:
         function = call.get("function")
         name = function.get("name") if isinstance(function, dict) else None
         started = perf_counter()
-        data = {"call_id": call["id"]}
+        key = ""
+        data: dict = {"call_id": call["id"]}
         event = Event(
             kind="tool", name=name if isinstance(name, str) else "invalid_call", data=data
         )
@@ -191,11 +233,40 @@ class ToolRunner:
             arguments = json.loads(function.get("arguments", ""))
             if not isinstance(arguments, dict):
                 raise TypeError("Tool arguments must be a JSON object")
-            return tool.run(self.workspace, **arguments)
+            if set(arguments) != set(tool.parameters["required"]) or not all(
+                isinstance(v, str) for v in arguments.values()
+            ):
+                raise ValueError("Expected string arguments matching tool schema")
+            if "path" in arguments:
+                data["path"] = arguments["path"]
+            key = json.dumps([name, arguments], sort_keys=True)
+            if key in failed:
+                data["outcome"] = "skipped"
+                raise ValueError("Repeated failed call skipped. Change arguments or stop.")
+            if tool.run is write_file:
+                arguments["create_only"] = self.create_only
+            result = tool.run(self.workspace, **arguments)
+            if isinstance(result, str):
+                data.update(outcome="read", bytes=len(result.encode()))
+                return result
+            data.update({k: v for k, v in result.items() if k != "entries"})
+            if result.get("outcome") in {"nonzero", "timeout"}:
+                failed.add(key)
+            elif name in {"write_file", "run_python"}:
+                failed.clear()
+            if result.get("outcome") == "timeout":
+                event.status = "error"
+            return json.dumps(result, ensure_ascii=False)
         except Exception as exc:  # noqa: BLE001 - Report plugin failures to the model.
             event.status = "error"
-            data["error"] = str(exc)
-            return f"Tool error: {exc}"
+            if key:
+                failed.add(key)
+            data.setdefault(
+                "outcome",
+                "launch_error" if name == "run_python" and isinstance(exc, OSError) else "error",
+            )
+            data.update(error=str(exc), type=type(exc).__name__)
+            return json.dumps(data, ensure_ascii=False)
         finally:
             event.ms = round((perf_counter() - started) * 1000)
             trace.append(event)

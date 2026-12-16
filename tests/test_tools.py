@@ -80,7 +80,8 @@ def test_agent_writes_runs_and_reads_in_the_workspace(tmp_path, monkeypatch) -> 
 
     assert agent.send("Посчитай и сохрани") == "Результат 42"
     assert (tmp_path / "src" / "helper.py").is_file()
-    assert llm.calls[2].messages[-1]["content"] == "Exit code: 0\nstdout:\n42\n\nstderr:\n"
+    result = json.loads(llm.calls[2].messages[-1]["content"])
+    assert result["exit_code"] == 0 and result["stdout"] == "42\n" and not result["stderr"]
     assert llm.calls[3].messages[-1]["content"] == "42"
 
 
@@ -168,11 +169,12 @@ def test_file_tools_reject_parent_paths_absolute_paths_and_symlink_escapes(tmp_p
 
 
 def test_python_tool_reports_failure_and_timeout(tmp_path, monkeypatch) -> None:
-    with pytest.raises(RuntimeError, match=r"Exit code: 1[\s\S]*failed"):
-        tools.run_python(tmp_path, code="raise ValueError('failed')")
+    result = tools.run_python(tmp_path, code="raise ValueError('failed')")
+    assert result["exit_code"] == 1 and "failed" in result["stderr"]
+    assert result["outcome"] == "nonzero" and result["tests"] is None
     monkeypatch.setattr(tools, "PYTHON_TIMEOUT", 0.1)
-    with pytest.raises(RuntimeError, match="timed out"):
-        tools.run_python(tmp_path, code="import time; time.sleep(10)")
+    result = tools.run_python(tmp_path, code="import time; time.sleep(10)")
+    assert result["outcome"] == "timeout"
 
 
 def test_cache_preserves_tool_protocol_and_keys_requests_by_tool_options(tmp_path) -> None:
@@ -210,3 +212,64 @@ def test_cache_reads_entries_saved_before_tool_reasoning_support(tmp_path) -> No
 
     assert cache.complete(messages).text == "saved"
     assert len(client.calls) == 1
+
+
+def test_directory_and_protected_text(tmp_path):
+    with pytest.raises(IsADirectoryError, match="list_directory"):
+        tools.read_file(tmp_path, path=".")
+    for name, raw in [
+        ("binary", b"\x00"),
+        ("huge", b"x" * 65537),
+        ("invalid", b"\xff"),
+        (".env", b"key"),
+    ]:
+        (tmp_path / name).write_bytes(raw)
+        with pytest.raises(ValueError):
+            tools.read_file(tmp_path, path=name)
+        with pytest.raises(ValueError):
+            tools.write_file(tmp_path, path=name, content="x")
+        assert (tmp_path / name).read_bytes() == raw
+    assert tools.write_file(tmp_path, path="src/a", content="")["verified"]
+    assert tools.read_file(tmp_path, path="src/a") == ""
+    assert tools.write_file(tmp_path, path="src/a", content="Я")["replaced"]
+    assert tools.list_directory(tmp_path, path="src")["entries"] == [{"name": "a", "kind": "file"}]
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["import unittest; unittest.main()", "import pytest; raise SystemExit(pytest.main(['-q']))"],
+)
+def test_failed_suite_is_a_successful_tool_call(tmp_path, command):
+    source = """import unittest
+class Example(unittest.TestCase):
+    def test_good(self): self.assertTrue(True)
+    def test_bad(self): self.assertEqual(0, 1)
+    def test_error(self): raise ValueError()
+"""
+    (tmp_path / "test_example.py").write_text(source)
+    if "unittest" in command:
+        command = "from test_example import Example; " + command
+    fake = FakeLLM([LLMResponse("", tool_calls=[call("t", "run_python", code=command)]), "report"])
+    agent = Agent(fake, "", tools=[TOOL_REGISTRY["run_python"]], workspace=tmp_path)
+    agent.send("test")
+    event = agent.trace[1]
+    assert event.status == "ok" and event.data["exit_code"] == 1
+    counts = event.data["tests"]
+    assert counts["total"] == 3 and counts["passed"] == 1
+    assert counts["failed"] + counts["errors"] == 2
+
+
+def test_output_limit_and_syntax_error(tmp_path):
+    assert "SyntaxError" in tools.run_python(tmp_path, code="if")["stderr"]
+    result = tools.run_python(tmp_path, code="print('a'*100000)")
+    assert result["truncated"] and len(result["stdout"]) == 8192
+
+
+def test_identical_failures_are_skipped_until_write(tmp_path):
+    calls = [call(str(i), "read_file", path="file") for i in range(3)]
+    calls.insert(2, call("w", "write_file", path="file", content="new"))
+    fake = FakeLLM([LLMResponse("", tool_calls=calls), "ok"])
+    Agent(fake, "", tools=list(TOOL_REGISTRY.values()), workspace=tmp_path).send("test")
+    results = fake.calls[-1].messages[-4:]
+    assert json.loads(results[1]["content"])["outcome"] == "skipped"
+    assert results[-1]["content"] == "new"
