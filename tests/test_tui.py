@@ -436,8 +436,8 @@ def test_multi_skill_picker():
             assert "--skill=review" in app.arguments(check=True)
             assert not app.query_one("#run_python").disabled
             assert "--tool=run_python" in app.arguments()
-            app.query_one("#list_directory",Checkbox).value=True
-            app.query_one("#max-tool-calls",Input).value="17"
+            app.query_one("#list_directory", Checkbox).value = True
+            app.query_one("#max-tool-calls", Input).value = "17"
             assert "--tool=list_directory" in app.arguments(check=True)
             assert "--max-tool-calls=17" in app.arguments(check=True)
             await pilot.press("up", "enter")
@@ -483,5 +483,101 @@ def test_path_menu_filters_while_typing_and_recovers_after_no_match(tmp_path, mo
             await pilot.press("enter")
             assert field.value == "./boot/"
             assert not field.browsing
+
+    asyncio.run(run())
+
+
+def test_copy_mouse_selection_in_chat(monkeypatch):
+    from agent.tui import ReplyMarkdown
+
+    monkeypatch.setattr("agent.tui.clipboard_command", lambda: None)
+
+    async def run():
+        app = AgentApp()
+        async with app.run_test(size=(90, 36)) as pilot:
+            app.show_chat(True)
+            await pilot.pause()
+            log = app.query_one(RichLog)
+            log.write(ReplyMarkdown("Выбери **этот текст** здесь"))
+            log.write("Строка два")
+            await pilot.pause()
+            x, y = log.content_region.offset
+            await pilot.mouse_down(offset=(x + 7, y))
+            await pilot.hover(offset=(x + 16, y))
+            await pilot.mouse_up(offset=(x + 16, y))
+            await pilot.press("ctrl+shift+c")
+            assert app.clipboard == "этот текст"
+            await pilot.mouse_down(offset=(x + 5, y + 1))
+            await pilot.hover(offset=(x + 17, y))
+            await pilot.mouse_up(offset=(x + 17, y))
+            await pilot.press("ctrl+insert")
+            assert app.clipboard == " здесь\nСтрока"
+            await pilot.click(offset=(x + 2, y))
+            assert not app.screen.get_selected_text()
+            await pilot.press("ctrl+shift+c")
+            assert app.clipboard == " здесь\nСтрока"
+
+    asyncio.run(run())
+
+
+def test_copy_scrolled_code_and_draft(monkeypatch):
+
+    from agent.tui import ReplyMarkdown
+
+    monkeypatch.setattr("agent.tui.clipboard_command", lambda: None)
+
+    async def run():
+        app = AgentApp()
+        async with app.run_test(size=(80, 25)) as pilot:
+            app.show_chat(True)
+            await pilot.pause()
+            log = app.query_one(RichLog)
+            log.write("\n".join(f"Строка {i}" for i in range(50)))
+            log.write(ReplyMarkdown("```py\nprint(12345)\n```"))
+            log.scroll_end(animate=False)
+            await pilot.pause()
+            assert log.scroll_y > 0
+            x, y = next(
+                (line.text.index("12345"), i)
+                for i, line in enumerate(app.screen._compositor.render_strips())
+                if "12345" in line.text
+            )
+            await pilot.mouse_down(offset=(x + 1, y))
+            await pilot.hover(offset=(x + 3, y))
+            await pilot.mouse_up(offset=(x + 3, y))
+            await pilot.press("f6")
+            assert app.clipboard == "234"
+            log.clear()
+            assert app.screen.get_selected_text() is None
+            composer = app.query_one(Composer)
+            composer.focus()
+            composer.load_text("Черновик")
+            await pilot.press("shift+right", "shift+right", "ctrl+shift+c")
+            assert app.clipboard == "Че"
+            assert composer.text == "Черновик"
+
+    asyncio.run(run())
+
+
+def test_clipboard_helper_receives_exact_text(tmp_path, monkeypatch):
+    import sys
+
+    target = tmp_path / "clipboard.txt"
+    helper = [
+        sys.executable,
+        "-c",
+        "import pathlib,sys; pathlib.Path(sys.argv[1]).write_bytes(sys.stdin.buffer.read())",
+        str(target),
+    ]
+    monkeypatch.setattr("agent.tui.clipboard_command", lambda: helper)
+
+    async def run():
+        app = AgentApp()
+        async with app.run_test():
+            await app._copy_text("Пример\n    отступ")
+            assert (
+                target.read_text(encoding="utf-16" if sys.platform == "win32" else "utf-8")
+                == "Пример\n    отступ"
+            )
 
     asyncio.run(run())

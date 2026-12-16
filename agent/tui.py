@@ -14,12 +14,16 @@ from typing import ClassVar
 
 from rich.console import Console, ConsoleOptions, RenderResult
 from rich.markdown import CodeBlock, Markdown
+from rich.segment import Segment
 from rich.style import Style
 from rich.text import Text
 from textual import events, on, work
 from textual.app import App, ComposeResult
+from textual.binding import Binding
 from textual.containers import Grid, Horizontal, Vertical, VerticalScroll
 from textual.content import Content
+from textual.selection import Selection
+from textual.strip import Strip
 from textual.widgets import (
     Button,
     Checkbox,
@@ -355,6 +359,47 @@ def clipboard_command() -> list[str] | None:
     return None
 
 
+class ChatLog(RichLog):
+    """Use the same rendered rows for mouse hit testing, highlighting and copying."""
+
+    def render_line(self, y: int) -> Strip:
+        line = super().render_line(y)
+        left, top = self.scroll_offset
+        row = top + y
+        start = len(self.lines[row].crop(0, left).text) if left and row < len(self.lines) else 0
+        selection = self.text_selection
+        if selection and (span := selection.get_span(row)):
+            first, last = span
+            text = line.text
+            a = line.index_to_cell_position(min(len(text), max(0, first - start)))
+            b = (
+                line.cell_length
+                if last == -1
+                else line.index_to_cell_position(min(len(text), max(0, last - start)))
+            )
+            if b > a:
+                highlight = Style(color="#110a1c", bgcolor="#c29aff")
+                middle = Strip(Segment.apply_style(line.crop(a, b), post_style=highlight))
+                line = Strip.join([line.crop(0, a), middle, line.crop(b)])
+        return line.apply_offsets(start, row)
+
+    def get_selection(self, selection: Selection) -> tuple[str, str]:
+        first = selection.start.y if selection.start else 0
+        last = selection.end.y if selection.end else len(self.lines) - 1
+        rows = []
+        for row in range(first, min(last + 1, len(self.lines))):
+            text = self.lines[row].text
+            begin = selection.start.x if selection.start and row == first else 0
+            end = selection.end.x if selection.end and row == last else len(text)
+            rows.append(text.rstrip(" ")[begin:end])
+        return "\n".join(rows), ""
+
+    def clear(self) -> "ChatLog":
+        if self.is_mounted and self.text_selection:
+            self.screen.clear_selection()
+        return super().clear()
+
+
 class Composer(TextArea):
     def __init__(self) -> None:
         super().__init__(
@@ -418,6 +463,9 @@ class Composer(TextArea):
 class AgentApp(App):
     TITLE = "Agent"
     BINDINGS: ClassVar = [
+        Binding(
+            "ctrl+shift+c,ctrl+insert,f6", "copy_selection", "Копировать", show=False, priority=True
+        ),
         ("ctrl+s", "start", "Начать"),
         ("ctrl+n", "reset", "Новый диалог"),
         ("f2", "settings", "Завершить диалог → настройки"),
@@ -600,7 +648,7 @@ class AgentApp(App):
                     id="start",
                     tooltip="Открыть новый диалог с выбранными параметрами · Ctrl+S",
                 )
-        yield RichLog(id="log", wrap=True, min_width=1, classes="hidden")
+        yield ChatLog(id="log", wrap=True, min_width=1, classes="hidden")
         yield Static("", id="status", classes="hidden", markup=False)
         with Horizontal(id="compose", classes="hidden"):
             yield Composer()
@@ -807,6 +855,7 @@ class AgentApp(App):
         return super().check_action(action, parameters)
 
     def show_chat(self, chat: bool) -> None:
+        self.screen.clear_selection()
         for key in ("settings", "title", "log", "compose", "status"):
             self.query_one("#" + key).display = chat == (key != "settings")
         self.refresh_bindings()
@@ -855,6 +904,7 @@ class AgentApp(App):
 
     def ready(self) -> None:
         status = Text(" Жду ввода ", style="bold #0c0911 on #90e7e1")
+        status.append("  Ctrl+Shift+C / F6 · копировать", style="#b7a5cd")
         self.status_line.update(status)
 
     @work
@@ -889,26 +939,47 @@ class AgentApp(App):
         code = self.screen.get_style_at(*event.screen_offset).meta.get("copy_code")
         if not isinstance(code, str):
             return
+        if not self.screen.get_selected_text():
+            await self._copy_text(code)
+
+    async def action_copy_selection(self) -> None:
+        text = self.screen.get_selected_text()
+        if not text and isinstance(self.focused, (TextArea, Input)):
+            text = self.focused.selected_text
+        if text:
+            await self._copy_text(text)
+
+    async def _copy_text(self, text: str) -> None:
         command = clipboard_command()
         if command:
             try:
-                await asyncio.to_thread(
-                    subprocess.run,
-                    command,
-                    input=code,
-                    text=True,
-                    check=True,
+                proc = await asyncio.create_subprocess_exec(
+                    *command,
+                    stdin=subprocess.PIPE,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
-                    timeout=3,
                 )
+                try:
+                    async with asyncio.timeout(3):
+                        await proc.communicate(
+                            text.encode("utf-16" if sys.platform == "win32" else "utf-8")
+                        )
+                finally:
+                    if proc.returncode is None:
+                        try:
+                            proc.kill()
+                        except ProcessLookupError:
+                            pass
+                        await proc.wait()
+                if proc.returncode:
+                    raise subprocess.CalledProcessError(proc.returncode, command)
             except (OSError, subprocess.SubprocessError):
-                self.notify("Не удалось скопировать код", severity="error")
+                self.notify("Не удалось скопировать текст", severity="error")
                 return
-            self.notify("Код скопирован", timeout=2)
+            self.notify("Текст скопирован", timeout=2)
         else:
-            self.copy_to_clipboard(code)
-            self.notify("Код передан терминалу · требуется поддержка OSC 52", timeout=3)
+            self.copy_to_clipboard(text)
+            self.notify("Текст передан терминалу · требуется поддержка OSC 52", timeout=3)
 
     def blink(self) -> None:
         mascot = self.query_one("#mascot", Static)
