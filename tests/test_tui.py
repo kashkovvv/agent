@@ -351,3 +351,19 @@ def test_advanced_fields_align_with_buttons(width: int) -> None:
                 previous = field
 
     asyncio.run(run())
+
+
+def test_settings_buttons_do_not_invert_label_after_click() -> None:
+    async def run() -> None:
+        app = AgentApp()
+        async with app.run_test(size=(110, 55)) as pilot:
+            for selector in ("#more", "#more", "#check"):
+                await pilot.click(selector)
+                await app.workers.wait_for_complete()
+                await pilot.hover("#provider")
+                await pilot.pause(0.25)
+                button = app.query_one(selector, Button)
+                x, y = button.region.center
+                assert not app.screen.get_style_at(int(x), int(y)).reverse
+
+    asyncio.run(run())

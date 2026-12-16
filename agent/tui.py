@@ -253,6 +253,7 @@ class AgentApp(App):
     #fields Label { margin-bottom: 1; }
     #utilities { height: 1; margin-top: 1; grid-size: 2; grid-gutter: 0 4; }
     #utilities Button { margin: 0; width: 100%; }
+    #utilities Button:focus { text-style: bold; background-tint: transparent; }
     .stack #utilities { grid-size: 1; grid-gutter: 1 0; height: 3; }
     #check-result { width: 100%; max-width: 84; height: auto; margin-top: 1; color: #90e7e1; }
     #check-result.failed { color: #ffa89c; }
