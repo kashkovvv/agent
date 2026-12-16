@@ -47,10 +47,13 @@ def _create_sdk(
     timeout: float | None,
     settings: dict[str, str | None],
 ) -> OpenAI:
+    retries = 0 if key_name == AICREW_KEY else 1
+    if timeout is not None and (not isfinite(timeout) or timeout <= 0):
+        raise ValueError("OPENAI_TIMEOUT должен быть положительным числом")
     if client is not None:
         if timeout is None:
-            return client.with_options(max_retries=1)
-        return client.with_options(max_retries=1, timeout=timeout)
+            return client.with_options(max_retries=retries)
+        return client.with_options(max_retries=retries, timeout=timeout)
 
     api_key = (settings.get(key_name) or "").strip()
     if not api_key:
@@ -62,7 +65,7 @@ def _create_sdk(
     return OpenAI(
         base_url=base_url,
         api_key=api_key,
-        max_retries=1,
+        max_retries=retries,
         timeout=timeout,
     )
 
@@ -240,7 +243,16 @@ class OpenAICompatLLM:
             raise RuntimeError(f"OpenRouter вернул пустой список ответов для {self.model}")
 
         message = completion.choices[0].message
-        usage = Usage()
+        text = message.content or getattr(message, "refusal", None) or ""
+        if getattr(completion.choices[0], "finish_reason", None) in {"length", "content_filter"}:
+            raise IncompleteStreamError("Незавершённый ответ модели")
+        if (
+            not isinstance(text, str)
+            or not text.strip()
+            and not getattr(message, "tool_calls", None)
+        ):
+            raise IncompleteStreamError("Пустой ответ модели")
+        usage = None
         if completion.usage is not None:
             usage = Usage(
                 input_tokens=completion.usage.prompt_tokens or 0,
@@ -248,7 +260,7 @@ class OpenAICompatLLM:
             )
 
         return LLMResponse(
-            text=message.content or getattr(message, "refusal", None) or "",
+            text=text,
             usage=usage,
             tool_calls=[
                 call.model_dump(exclude_none=True)
@@ -324,6 +336,8 @@ class AICrewLLM:
                     if choice.finish_reason is not None:
                         finish_reason = choice.finish_reason
 
+        if not calls and (finish_reason != "stop" or not "".join(parts).strip()):
+            raise IncompleteStreamError("Пустой или незавершённый ответ AICrew")
         if finish_reason is None:
             raise IncompleteStreamError("Поток AICrew завершился без finish_reason")
         if (calls or finish_reason == "tool_calls") and (

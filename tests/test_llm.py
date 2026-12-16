@@ -163,7 +163,7 @@ def test_openrouter_client_sends_json_schema(monkeypatch: pytest.MonkeyPatch) ->
         },
         extra_body={"provider": {"require_parameters": True}},
     )
-    assert response == LLMResponse(text='{"answer": "Да"}', usage=Usage())
+    assert response == LLMResponse(text='{"answer": "Да"}', usage=None)
 
 
 @pytest.mark.parametrize("final_status", [200, 503])
@@ -255,7 +255,7 @@ def test_openrouter_decodes_tool_calls_and_sends_tool_options(
     messages = [{"role": "user", "content": "Прочитай notes.txt"}]
 
     assert llm_client.complete(messages, tools=[tool]) == LLMResponse(
-        text="", usage=Usage(), tool_calls=[call], reasoning_details=reasoning
+        text="", usage=None, tool_calls=[call], reasoning_details=reasoning
     )
     assert llm_client.complete(messages, tools=[tool], tool_choice="none").text == "Готово"
     first, second = sdk_client.chat.completions.create.call_args_list
@@ -442,3 +442,42 @@ def test_openrouter_can_disable_reasoning_without_dropping_schema(monkeypatch, t
         "provider": {"require_parameters": True},
         "reasoning": {"enabled": False},
     }
+
+
+@pytest.mark.parametrize("failure", ["timeout", "capacity", "quota"])
+def test_aicrew_blocks_retry_fallback_and_generation(failure):
+    from openai import APITimeoutError, RateLimitError
+
+    from agent.config import build_agent
+    from agent.types import ProviderCapacityError
+
+    http = import_module(DefaultHttpxClient.__bases__[0].__module__.split(".")[0])
+    calls = []
+
+    def respond(request):
+        calls.append(request)
+        if failure == "timeout":
+            raise http.ReadTimeout("delayed", request=request)
+        message = "requests running or waiting" if failure == "capacity" else "quota"
+        return http.Response(429, json={"error": {"message": message}})
+
+    with DefaultHttpxClient(transport=http.MockTransport(respond), trust_env=False) as http_client:
+        analyst = AICrewLLM("fake", client=OpenAI(api_key="mock", http_client=http_client))
+        writer = FakeLLM([])
+        agent = build_agent("clarification", writer, skill_llm_client=analyst)
+        error = {
+            "timeout": APITimeoutError,
+            "capacity": ProviderCapacityError,
+            "quota": RateLimitError,
+        }[failure]
+        with pytest.raises(error):
+            agent.send("task")
+    assert len(calls) == 1 and not writer.calls
+
+
+@pytest.mark.parametrize("reason", ["stop", "length"])
+def test_empty_or_partial_stream_not_cached(tmp_path, monkeypatch, reason):
+    _aicrew_sdk(monkeypatch, [_chunk(" " if reason == "stop" else "partial", finish=reason)])
+    with pytest.raises(IncompleteStreamError):
+        CachedLLM(AICrewLLM("test"), "test", tmp_path).complete([])
+    assert not list(tmp_path.iterdir())

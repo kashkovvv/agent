@@ -4,7 +4,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from openai import OpenAIError
+from openai import APITimeoutError, OpenAIError, RateLimitError
 
 from agent.types import Event, ProviderCapacityError, Turn
 from skills.clarification.priority import MissingDetail
@@ -134,7 +134,7 @@ def analyze(
     ]
     try:
         response = turn.llm_client.complete(messages, json_schema=schema)
-    except ProviderCapacityError:
+    except (ProviderCapacityError, APITimeoutError, RateLimitError, TimeoutError):
         raise
     except (OpenAIError, OSError, RuntimeError, ValueError):
         if turn.fallback_llm_client is None:

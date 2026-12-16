@@ -54,12 +54,13 @@ def run_case(
         TracedLLM(judge_llm, agent.trace, "judge"), case, agent.history, model, config.name
     )
     usage = [event.usage for event in agent.trace if event.usage is not None]
+    unknown = any(e.kind == "llm_client" and e.usage is None for e in agent.trace)
     record = {
         **asdict(result),
         "dialogue": agent.history,
         "trace": [asdict(event) for event in agent.trace],
-        "input_tokens": sum(item.input_tokens for item in usage),
-        "output_tokens": sum(item.output_tokens for item in usage),
+        "input_tokens": None if unknown else sum(item.input_tokens for item in usage),
+        "output_tokens": None if unknown else sum(item.output_tokens for item in usage),
         "seconds": round(perf_counter() - started, 3),
     }
     return result, record

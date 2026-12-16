@@ -303,13 +303,16 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"Лимит вызовов на ход: {config.max_tool_calls}")
             return 0
 
+        cache_enabled = not args.no_cache and not {"write_file", "run_python"}.intersection(
+            config.tools
+        )
         client_class = AICrewLLM if args.provider == "aicrew" else OpenAICompatLLM
         cache_dir = args.cache_dir / "aicrew" if args.provider == "aicrew" else args.cache_dir
         llm_client = CachedLLM(
             client=client_class(model_name=args.model, timeout=args.timeout),
             model=args.model,
             cache_dir=cache_dir,
-            enabled=not args.no_cache,
+            enabled=cache_enabled,
         )
         skill_llm_client = None
         analysis_model = args.analysis_model or args.model
@@ -320,14 +323,14 @@ def main(argv: list[str] | None = None) -> int:
                 ),
                 model=analysis_model,
                 cache_dir=cache_dir / "analysis-no-reasoning",
-                enabled=not args.no_cache,
+                enabled=cache_enabled,
             )
         elif analysis_model != args.model:
             skill_llm_client = CachedLLM(
                 client=client_class(model_name=analysis_model, timeout=args.timeout),
                 model=analysis_model,
                 cache_dir=cache_dir,
-                enabled=not args.no_cache,
+                enabled=cache_enabled,
             )
         agent = build_agent(
             config,

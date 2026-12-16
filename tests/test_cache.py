@@ -113,3 +113,14 @@ def test_disabled_cache_does_not_create_files(tmp_path: Path) -> None:
     cache_dir = tmp_path / "disabled"
     CachedLLM(FakeLLM(), "model", cache_dir, enabled=False).complete(MESSAGES)
     assert not cache_dir.exists()
+
+
+@pytest.mark.parametrize("bad", ["{", "[]", '{"text":null}', '{"text":"","tool_calls":[]}'])
+def test_invalid_cache_entry_is_replaced(tmp_path, bad):
+    client = FakeLLM()
+    cached = CachedLLM(client, "model", tmp_path)
+    cached.complete(MESSAGES)
+    next(tmp_path.glob("*.json")).write_text(bad)
+    assert cached.complete(MESSAGES).text == "Ответ 2"
+    assert cached.complete(MESSAGES).text == "Ответ 2"
+    assert len(client.calls) == 2

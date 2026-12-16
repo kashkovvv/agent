@@ -4,6 +4,8 @@ from collections.abc import Sequence
 from pathlib import Path
 from time import perf_counter
 
+from openai import APITimeoutError, RateLimitError
+
 from agent.llm import TracedLLM
 from agent.tools import DEFAULT_MAX_TOOL_CALLS, Tool, ToolRunner
 from agent.types import (
@@ -144,7 +146,9 @@ class Agent(AgentProtocol):
             event.status = "error"
             event.data["error"] = str(exc)
             event.data["type"] = type(exc).__name__
-            if isinstance(exc, ProviderCapacityError):
+            if isinstance(
+                exc, (ProviderCapacityError, APITimeoutError, RateLimitError, TimeoutError)
+            ):
                 raise
             return Continue()
         finally:

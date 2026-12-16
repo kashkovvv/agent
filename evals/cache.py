@@ -53,14 +53,24 @@ class CachedLLM:
         key = hashlib.sha256(request_json.encode("utf-8")).hexdigest()
         path = self.cache_dir / f"{key}.json"
 
-        if path.exists():
+        try:
             data = json.loads(path.read_text(encoding="utf-8"))
-            return LLMResponse(
-                text=data["text"],
-                usage=Usage(),  # No model call, so no tokens spent on this request.
-                tool_calls=data.get("tool_calls", []),
-                reasoning_details=data.get("reasoning_details", []),
-            )
+        except (FileNotFoundError, ValueError):
+            data = None
+        if isinstance(data, dict):
+            text = data.get("text")
+            calls = data.get("tool_calls", [])
+            reasoning = data.get("reasoning_details", [])
+            if (
+                isinstance(text, str)
+                and (text.strip() or calls)
+                and isinstance(calls, list)
+                and isinstance(reasoning, list)
+                and all(isinstance(item, dict) for item in [*calls, *reasoning])
+            ):
+                return LLMResponse(
+                    text=text, usage=Usage(), tool_calls=calls, reasoning_details=reasoning
+                )
 
         response = llm_client.complete(
             messages, json_schema=json_schema, temperature=temperature, **tool_options
