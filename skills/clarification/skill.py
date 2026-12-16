@@ -65,13 +65,20 @@ class ClarificationSkill(Skill):
             turn.notes.extend(state.confirmation_notes)
             return Continue()
         if state.pending_list and message in {
-            "все", "всё", "все перечисленные", "всё перечисленное", "все варианты",
+            "все",
+            "всё",
+            "все перечисленные",
+            "всё перечисленное",
+            "все варианты",
         }:
             state.selected_lists.add(state.pending_list)
         result = analyze(turn, state.request)
         state.summary = result.summary
         choose_for_user = len(state.pending) == 1 and _question_key(turn.user_text) in {
-            "а ты как думаешь", "как ты думаешь", "на твой выбор", "решай сам",
+            "а ты как думаешь",
+            "как ты думаешь",
+            "на твой выбор",
+            "решай сам",
         }
         delegated_key = _question_key(state.pending[0]) if choose_for_user else None
         if state.pending:
@@ -84,9 +91,14 @@ class ClarificationSkill(Skill):
         details = []
         candidates = []
         seen = state.asked_questions.copy()
+        security_questions: set[str] = set()
         for detail in result.details:
             key = _question_key(detail.question)
-            if not detail.security:
+            if detail.security:
+                if key in security_questions:
+                    continue
+                security_questions.add(key)
+            else:
                 if _list_topic(detail.question) in state.selected_lists:
                     continue
                 if cpp_sort and re.match(
@@ -114,8 +126,15 @@ class ClarificationSkill(Skill):
             state.pending = [" ".join(d.question.split()).rstrip("?") + "?" for d in questions]
             if len(questions) == 1 and not questions[0].security:
                 topic = _list_topic(state.pending[0])
-                if re.search(r"\b(операции|функции|возможности|методы|форматы)\b", topic) and re.search(
-                    r"[(：:].*[,;]", state.pending[0]
+                exclusive = re.search(
+                    r"\b(один из|только один|ровно один|взаимоисключающие|либо)\b",
+                    state.pending[0],
+                    re.IGNORECASE,
+                )
+                if (
+                    not exclusive
+                    and re.search(r"\b(операции|функции|возможности|методы|форматы)\b", topic)
+                    and re.search(r"[(：:].*[,;]", state.pending[0])
                 ):
                     state.pending_list = topic
             state.asked_questions.update(map(_question_key, state.pending))
@@ -129,7 +148,10 @@ class ClarificationSkill(Skill):
         notes = [
             f"Черновая формулировка задачи: {result.summary}",
             *state.answers,
-            "Дай решение и перечисли самостоятельно принятые решения в блоке «Допущения».",
+            (
+                "Дай решение. Добавь блок «Допущения» только для существенных решений, "
+                "которые пришлось принять самостоятельно. Не повторяй требования пользователя."
+            ),
         ]
         if state.selected_lists:
             notes.append(
@@ -181,14 +203,12 @@ class ClarificationSkill(Skill):
             lambda m: " " * len(m[0]),
             reply,
         )
-        heading = re.search(
-            r"(?im)^[ \t]*(?:#{1,6}[ \t]+)?[*_]*допущения[*_: \t]*$", prose
-        )
+        heading = re.search(r"(?im)^[ \t]*(?:#{1,6}[ \t]+)?[*_]*допущения[*_: \t]*$", prose)
         if heading is None:
             block = "\n".join(f"- {value}" for value in state.assumptions)
             return f"{reply.rstrip()}\n\nДопущения\n{block}"
 
-        section = re.split(r"(?m)^ {0,3}#{1,6}[ \t]+", prose[heading.end():], maxsplit=1)[0]
+        section = re.split(r"(?m)^ {0,3}#{1,6}[ \t]+", prose[heading.end() :], maxsplit=1)[0]
 
         listed = {
             _assumption_key(re.sub(r"^\s*(?:[-*+] |\d+[.)] )", "", line))
@@ -196,4 +216,4 @@ class ClarificationSkill(Skill):
         }
         missing = [value for value in state.assumptions if _assumption_key(value) not in listed]
         addition = "".join(f"\n- {value}" for value in missing)
-        return reply[:heading.end()] + addition + reply[heading.end():]
+        return reply[: heading.end()] + addition + reply[heading.end() :]

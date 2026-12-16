@@ -308,3 +308,17 @@ def test_all_preserves_unrelated_and_security_questions():
     agent, _ = build([analysis(item), analysis(detail("Какие именно операции"), detail("Формат"), access)])
     assert agent.send("Напиши программу").startswith("1. Какие операции")
     assert agent.send("Все") == "1. Формат?\n2. Какие именно операции?"
+
+
+def test_security_question_only_once_per_turn():
+    access = detail("Кому доступен файл", security=True)
+    agent, _ = build([analysis(access, access), analysis(access)])
+    assert agent.send("Сделай экспорт") == "1. Кому доступен файл?"
+    assert agent.send("Не знаю") == "1. Кому доступен файл?"
+
+
+def test_all_does_not_confirm_mutually_exclusive_options():
+    choice = detail("Какие форматы нужны (ровно один из CSV, JSON, XML)")
+    agent, _ = build([analysis(choice), analysis(detail("Какие форматы нужны"))])
+    agent.send("Сделай экспорт")
+    assert agent.send("Все") == "1. Какие форматы нужны?"
