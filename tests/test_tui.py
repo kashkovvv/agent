@@ -263,3 +263,26 @@ def test_model_menu_intercepts_hover_and_click_above_yaml_button(monkeypatch) ->
             press.assert_not_called()
 
     asyncio.run(run())
+
+
+def test_hover_moves_between_settings_without_changing_values() -> None:
+    async def run() -> None:
+        app = AgentApp()
+        async with app.run_test(size=(172, 44)) as pilot:
+            trace = app.query_one("#trace", Checkbox)
+            cache = app.query_one("#cache", Checkbox)
+            await pilot.click("#trace")
+            assert trace.has_focus
+            await pilot.hover("#cache")
+            await pilot.pause()
+            assert trace.styles.background.a == 0
+            assert cache.styles.background.a == 1
+            assert not trace.value and cache.value
+            await pilot.hover("#analysis", offset=(2, 1))
+            await pilot.pause()
+            assert cache.styles.background.a == 0
+            assert app.query_one("#analysis SelectCurrent").mouse_hover
+            await pilot.press("tab")
+            assert cache.has_focus and cache.styles.background.a == 1
+
+    asyncio.run(run())

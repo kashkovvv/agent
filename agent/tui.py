@@ -25,6 +25,7 @@ from textual.widgets import (
     Footer,
     Input,
     Label,
+    OptionList,
     RichLog,
     Select,
     Static,
@@ -257,7 +258,8 @@ class AgentApp(App):
     Select > SelectCurrent, Input {
         border: none; background: #21182f; color: #f3edff; padding: 0 1; height: 1;
     }
-    Select:focus > SelectCurrent, Input:focus {
+    .keyboard Select:focus > SelectCurrent, .keyboard Input:focus,
+    .pointer SelectCurrent:hover, .pointer Input:hover {
         border: none; background: #553583; color: #ffffff; text-style: bold;
     }
     Select .arrow { width: 2; color: #d3abff; }
@@ -270,7 +272,7 @@ class AgentApp(App):
     Checkbox, Checkbox:focus {
         width: 100%; border: none; background: transparent; padding: 0; color: #e4dcf4;
     }
-    Checkbox:focus { background: #41285e; color: #f7edff; }
+    .keyboard Checkbox:focus, .pointer Checkbox:hover { background: #41285e; color: #f7edff; }
     Checkbox > .toggle--button { color: #a293b4; background: #21182f; }
     Checkbox.-on > .toggle--button { color: #90e7e1; }
     Button, Button:focus {
@@ -278,7 +280,8 @@ class AgentApp(App):
         background: #302144; color: #ece3ff;
     }
     #start { background: #c29aff; color: #0c0911; }
-    Button:hover, Button:focus, #start:focus, #start:hover {
+    .keyboard Button:focus, .keyboard #start:focus,
+    .pointer Button:hover, .pointer #start:hover {
         background: #e1c7ff; color: #0c0911; text-style: bold;
     }
     #log { background: #0c0911; color: #e4dcf4; }
@@ -289,7 +292,7 @@ class AgentApp(App):
     #message, #message:focus { border: none; background: #0c0911; padding: 0; width: 1fr; }
     #message .text-area--placeholder { color: #b6a7cd; }
     #message .text-area--cursor { background: #d6afff; color: #0c0911; }
-    #send:focus, #send:hover { color: #0c0911; }
+    .keyboard #send:focus, .pointer #send:hover { color: #0c0911; }
     #send { height: 3; width: 13; margin: 0; color: #0c0911; background: #c29aff; }
     Footer, FooterKey { background: #0c0911; color: #b5a8c9; }
     Footer { padding-left: 1; }
@@ -382,7 +385,23 @@ class AgentApp(App):
         if advanced.display:
             self.query_one("#timeout").focus()
 
+    async def on_event(self, event: events.Event) -> None:
+        # Keep keyboard focus intact while the pointer previews another control.
+        if isinstance(event, (events.MouseMove, events.MouseDown, events.Key)) and (
+            not event.is_forwarded or isinstance(event, events.MouseEvent)
+        ):
+            pointer = not isinstance(event, events.Key)
+            if pointer != self.screen.has_class("pointer"):
+                self.screen.set_class(pointer, "pointer")
+                self.screen.set_class(not pointer, "keyboard")
+            if isinstance(event, events.MouseMove) and isinstance(self.focused, OptionList):
+                index = self.screen.get_style_at(*event.screen_offset).meta.get("option")
+                if isinstance(index, int):
+                    self.focused.highlighted = index
+        await super().on_event(event)
+
     def on_mount(self) -> None:
+        self.screen.add_class("keyboard")
         self.set_interval(4.5, self.blink)
         self.status_line = self.query_one("#status", Static)
         self.set_interval(1 / 20, self.tick)
