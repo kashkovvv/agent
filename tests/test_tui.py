@@ -445,3 +445,30 @@ def test_multi_skill_picker():
                 app.arguments()
 
     asyncio.run(run())
+
+
+def test_path_menu_filters_while_typing_and_recovers_after_no_match(tmp_path, monkeypatch):
+    from agent.tui import PathInput
+
+    monkeypatch.chdir(tmp_path)
+    for name in ("bin", "boot", "etc"):
+        (tmp_path / name).mkdir()
+
+    async def run():
+        app = AgentApp()
+        async with app.run_test(size=(110, 60)) as pilot:
+            await pilot.click("#more")
+            field = app.query_one("#cache-dir", PathInput)
+            field.focus()
+            await pilot.press(".", "/", "tab", "down", "down", "b")
+            assert field.matches == ("./bin/", "./boot/")
+            assert field.selected == 0
+            await pilot.press("z")
+            assert not field.matches
+            await pilot.press("backspace", "o")
+            assert field.matches == ("./boot/",)
+            await pilot.press("enter")
+            assert field.value == "./boot/"
+            assert not field.browsing
+
+    asyncio.run(run())

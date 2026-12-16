@@ -121,6 +121,7 @@ def _cli_env(*, direct: bool = False) -> dict[str, str]:
 class PathInput(Input):
     """Complete local paths without changing the working directory."""
 
+    browsing = False
     matches: tuple[str, ...] = ()
     selected = 0
 
@@ -168,6 +169,8 @@ class PathInput(Input):
                 text.append(
                     ("› " if active else "  ") + value, style="bold #90e7e1" if active else ""
                 )
+        elif self.browsing:
+            text.append("\nНет совпадений · Backspace — удалить символ · Esc — отменить")
         elif self.value:
             text.append("\nTab — дополнить путь · Esc — перейти дальше")
         else:
@@ -180,34 +183,48 @@ class PathInput(Input):
         self._show_hint()
 
     def on_blur(self) -> None:
+        self.browsing = False
         self.matches = ()
         if self.parent is None:
             return
         self.parent.query_one(f"#{self.id}-hint").display = False
 
+    def _refresh_matches(self) -> None:
+        self.selected = 0
+        try:
+            self.matches = self._choices()
+        except (OSError, RuntimeError, ValueError):
+            self.matches = ()
+            if not self.browsing:
+                self.notify("Не удалось открыть папку. Проверьте путь и права доступа.")
+
     def on_input_changed(self) -> None:
-        self.matches = ()
+        if not self.value:
+            self.browsing = False
+            self.matches = ()
         if self.has_focus:
+            if self.browsing:
+                self._refresh_matches()
             self._show_hint()
 
     def on_key(self, event: events.Key) -> None:
         key = event.key
         if key == "tab" and self.value and self.cursor_at_end:
-            if not self.matches:
-                try:
-                    self.matches = self._choices()
-                except (OSError, RuntimeError, ValueError):
-                    self.notify("Не удалось открыть папку. Проверьте путь и права доступа.")
-                self.selected = 0
+            if not self.browsing:
+                self._refresh_matches()
                 if not self.matches:
                     return
+                self.browsing = True
                 if len(self.matches) > 1:
                     event.stop()
                     event.prevent_default()
                     self._show_hint()
                     return
+            elif not self.matches:
+                return
         elif key == "escape":
-            if self.matches:
+            if self.browsing:
+                self.browsing = False
                 self.matches = ()
                 self._show_hint()
             else:
@@ -224,6 +241,7 @@ class PathInput(Input):
             self.selected = (self.selected + (1 if key == "down" else -1)) % len(self.matches)
             self._show_hint()
         else:
+            self.browsing = False
             self.value = self.matches[self.selected]
             self.cursor_position = len(self.value)
             self.matches = ()
