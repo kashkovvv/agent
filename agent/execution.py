@@ -9,6 +9,9 @@ from io import BufferedReader
 from pathlib import Path
 from threading import Thread
 from time import monotonic
+from uuid import uuid4
+
+from agent.progress import stopped
 
 OUTPUT_LIMIT = 8192
 
@@ -97,11 +100,19 @@ def capture(workspace: Path, command: list[str], env: dict[str, str], timeout: f
         thread = Thread(target=_capture, args=(getattr(proc, name), buffer), daemon=True)
         thread.start()
         threads.append(thread)
-    timed_out = False
+    timed_out = cancelled = False
     try:
-        proc.wait(timeout)
-    except subprocess.TimeoutExpired:
-        timed_out = True
+        while proc.poll() is None:
+            if stopped():
+                cancelled = True
+                break
+            if monotonic() - started >= timeout:
+                timed_out = True
+                break
+            try:
+                proc.wait(min(0.08, timeout))
+            except subprocess.TimeoutExpired:
+                continue
     finally:
         if os.name == "posix":
             try:
@@ -121,10 +132,12 @@ def capture(workspace: Path, command: list[str], env: dict[str, str], timeout: f
     outcome = "timeout" if timed_out else "nonzero" if proc.returncode else "completed"
     return dict(
         **text,
+        execution_id=uuid4().hex,
+        cancelled=cancelled,
         timed_out=timed_out,
         duration_ms=round((monotonic() - started) * 1000),
         exit_code=proc.returncode,
-        outcome=outcome,
+        outcome="cancelled" if cancelled else outcome,
         truncated=truncated,
         tests=tests,
     )

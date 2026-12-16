@@ -1,0 +1,3 @@
+name: auto
+max_tool_calls: 32
+system_prompt: ../agent/prompts/auto.md

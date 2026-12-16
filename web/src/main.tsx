@@ -1,3 +1,4 @@
+import { ModelPicker } from "./ModelPicker";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -41,6 +42,24 @@ import "@fontsource-variable/inter";
 import "./style.css";
 
 const providers = { aicrew: "AICrew", openrouter: "OpenRouter", demo: "Демо" };
+const starters = {
+  plan: "Через неделю я защищаю проект. У меня есть час в день. Составь план на 7 дней с конкретным результатом на каждый день. Оставь время на репетицию и подготовку к вопросам.",
+  clarification:
+    "Хочу сделать бота для записи клиентов. Сначала уточни, как должна работать запись. Задай до трёх вопросов, дождись моих ответов и составь краткое ТЗ.",
+  review: `Проведи ревью функции mean. Для пустого списка она должна вернуть 0, для остальных — среднее арифметическое. Покажи, на каком входе возникает ошибка, объясни причину и предложи минимальную правку. В проекте ничего не меняй.
+
+    def mean(values):
+        return sum(values) / len(values)`,
+  testing: `Напиши тесты на pytest для функции clamp из модуля limits. Проверь пять случаев для диапазона от 0 до 10 — ниже границы, на каждой границе, внутри и выше. Покажи код тестов и команду запуска. Файлы не создавай, тесты не запускай.
+
+    def clamp(x, low, high):
+        return min(max(x, low), high)`,
+  execute: `Создай limits.py с функцией ниже и test_limits.py с тестами на pytest. Проверь значения −1, 0, 5, 10 и 11 для диапазона от 0 до 10. Запусти pytest и сообщи, сколько тестов прошло. При ошибке покажи причину.
+
+    def clamp(x, low, high):
+        return min(max(x, low), high)`,
+};
+
 function Modal({
   title,
   close,
@@ -82,23 +101,36 @@ function Configure({
   apply,
   close,
   exists,
+  onModels,
 }: {
   config: Settings;
   info: Info;
   apply: (s: Settings) => void;
   close: () => void;
   exists: boolean;
+  onModels: (provider: keyof Info["models"], models: string[]) => void;
 }) {
   const [next, set] = useState(config);
+
+  const [notice, setNotice] = useState("");
   const provider = next.provider;
   const demo = provider === "demo";
   function pick(p: Provider) {
+    setNotice("");
     const model = info.models[p as "aicrew" | "openrouter"]?.[0] || "FakeLLM";
     set({
       ...next,
       provider: p,
       model,
       analysis: p === "aicrew" ? "nemo-fast" : model,
+      mode:
+        p === "demo" || !info.runtime
+          ? "none"
+          : next.provider === "demo"
+            ? defaults.mode
+            : next.mode,
+      project: "",
+      create: true,
       files: false,
       execute_tests: false,
     });
@@ -145,67 +177,123 @@ function Configure({
               Ключ не найден. Добавьте ключ провайдера в .env на сервере.
             </p>
           )}
-          <datalist id="models">
-            {info.models[provider].map((m) => (
-              <option value={m} key={m} />
-            ))}
-          </datalist>
+          <button
+            className="subtle"
+            disabled={notice === "Загрузка…"}
+            onClick={async () => {
+              setNotice("Загрузка…");
+              try {
+                const models = await api<string[]>("models/" + provider, {});
+                onModels(provider, models);
+                setNotice("Моделей у провайдера · " + models.length);
+              } catch {
+                setNotice(
+                  "Каталог недоступен. Используется сохранённый список.",
+                );
+              }
+            }}
+          >
+            Обновить модели
+          </button>
+          {notice && <small role="status">{notice}</small>}
           {(["model", "analysis"] as const).map((field) => (
-            <label key={field}>
-              {field === "model" ? "Основная модель" : "Модель скиллов"}
-              <input
-                list="models"
-                value={next[field]}
-                onFocus={(e) => e.target.select()}
-                onChange={(e) => set({ ...next, [field]: e.target.value })}
-              />
-            </label>
+            <ModelPicker
+              key={provider + field}
+              label={field === "model" ? "Основная модель" : "Модель навыков"}
+              value={next[field]}
+              models={info.models[provider]}
+              select={(v) => set({ ...next, [field]: v })}
+            />
           ))}
           {info.runtime && (
-            <label className="row">
-              <input
-                type="checkbox"
-                checked={next.execute_tests}
-                onChange={(e) =>
-                  set({
-                    ...next,
-                    execute_tests: e.target.checked,
-                    files: false,
-                    skills:
-                      e.target.checked && !next.skills.includes("testing")
-                        ? [...next.skills, "testing"]
-                        : next.skills,
-                  })
-                }
-              />
-              Отдельный проект · создание файлов, pytest и исправление кода
-            </label>
+            <>
+              <label>
+                Доступ к проекту
+                <select
+                  value={next.mode}
+                  onChange={(e) =>
+                    set({
+                      ...next,
+                      mode: e.target.value as Settings["mode"],
+                      files: false,
+                    })
+                  }
+                >
+                  <option value="none">Без доступа</option>
+                  <option value="read">Чтение</option>
+                  <option value="write">Чтение и создание файлов</option>
+                  <option value="execute">Файлы и выполнение без сети</option>
+                </select>
+              </label>
+              {next.mode !== "none" && (
+                <>
+                  <div className="tabs">
+                    <button
+                      className={next.create ? "active" : ""}
+                      onClick={() =>
+                        set({ ...next, create: true, project: "" })
+                      }
+                    >
+                      Новая папка
+                    </button>
+                    <button
+                      className={!next.create ? "active" : ""}
+                      onClick={() => set({ ...next, create: false })}
+                    >
+                      Открыть проект
+                    </button>
+                  </div>
+                  <label>
+                    Папка в {info.root}
+                    <input
+                      value={next.project}
+                      placeholder={
+                        next.create ? "Автоматическое имя" : "Имя папки"
+                      }
+                      onChange={(e) =>
+                        set({ ...next, project: e.target.value })
+                      }
+                    />
+                  </label>
+                  {next.mode !== "read" && (
+                    <label className="row">
+                      <input
+                        type="checkbox"
+                        checked={next.ask}
+                        onChange={(e) =>
+                          set({ ...next, ask: e.target.checked })
+                        }
+                      />
+                      Подтверждать каждую запись и запуск
+                    </label>
+                  )}
+                  <p>
+                    Файлы сохраняются после удаления чата. Содержимое проекта
+                    может передаваться модели.
+                  </p>
+                </>
+              )}
+            </>
           )}
-          {next.execute_tests ? (
-            <p>
-              Проект сохраняется на диске после удаления чата. Код выполняется
-              без сети в режиме чтения.
-            </p>
-          ) : info.workspace ? (
+          {info.workspace && next.mode === "none" && (
             <label className="row">
               <input
                 type="checkbox"
                 checked={next.files}
                 onChange={(e) => set({ ...next, files: e.target.checked })}
               />
-              Разрешить чтение файлов из {info.workspace}
+              Читать {info.workspace}
             </label>
-          ) : (
-            <p>
-              Доступ к файловой системе выключен. Для чтения укажите папку через{" "}
-              <code>--workspace</code> при запуске сервера.
-            </p>
           )}
         </>
       )}
       <button
         className="primary"
-        disabled={!next.model.trim() || !next.analysis.trim()}
+        disabled={
+          !next.model.trim() ||
+          !next.analysis.trim() ||
+          (next.mode !== "none" && !next.create && !next.project.trim())
+        }
         onClick={() => apply(next)}
       >
         {exists ? "Начать новую сессию" : "Применить"}
@@ -216,7 +304,12 @@ function Configure({
 }
 
 function App() {
-  const [info, setInfo] = useState<Info>();
+  const [connection, setInfo] = useState<Info>();
+  const [remote, setRemote] = useState<Partial<Info["models"]>>({});
+  const info = connection && {
+    ...connection,
+    models: { ...connection.models, ...remote },
+  };
   const [online, setOnline] = useState(false);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [id, select] = useState<string | null>(null);
@@ -292,14 +385,37 @@ function App() {
           );
           select(saved?.id ?? null);
           if (saved && window.innerWidth > 1100) inspect(true);
-          if (!i.configured.aicrew && i.configured.openrouter)
+          const cached = sessionStorage.getItem("harness-config");
+          const initial = {
+            ...defaults,
+            skills: Object.keys(i.catalog) as Skill[],
+          };
+          if (!i.runtime) initial.mode = "none";
+          if (cached) {
+            const previous: Settings = JSON.parse(cached);
             configure({
-              ...defaults,
+              ...initial,
+              ...previous,
+              skills: previous.skills.filter((name) => name in i.catalog),
+              mode:
+                i.runtime && previous.provider !== "demo"
+                  ? previous.mode
+                  : "none",
+              project: "",
+              create: true,
+              files: false,
+              ask: true,
+            });
+          } else if (!i.configured.aicrew && i.configured.openrouter)
+            configure({
+              ...initial,
               provider: "openrouter",
               model: i.models.openrouter[0],
               analysis: i.models.openrouter[0],
             });
+          else configure(initial);
         }
+        if (!loaded) return;
         setInfo(i);
         setOnline(true);
       } catch {
@@ -329,13 +445,20 @@ function App() {
     const feeds = streaming.split(",").map((key) => {
       const stream = new EventSource("/api/sessions/" + key + "/stream");
       stream.onmessage = (event) => {
-        const { index, run }: { index: number; run: Run } = JSON.parse(
-          event.data,
-        );
+        const {
+          index,
+          run,
+        }: { index: number; run: Run & Pick<Session, "grants" | "blocked"> } =
+          JSON.parse(event.data);
         setSessions((prev) =>
           prev.map((s) =>
             s.id === key
-              ? { ...s, runs: s.runs.map((r, i) => (i === index ? run : r)) }
+              ? {
+                  ...s,
+                  grants: run.grants,
+                  blocked: run.blocked,
+                  runs: s.runs.map((r, i) => (i === index ? run : r)),
+                }
               : s,
           ),
         );
@@ -377,7 +500,11 @@ function App() {
     const el = input.current;
     if (el) {
       el.style.height = "auto";
-      el.style.height = Math.min(el.scrollHeight, 175) + "px";
+      el.style.height =
+        Math.min(
+          el.scrollHeight,
+          current ? 175 : Math.min(290, window.innerHeight * 0.4),
+        ) + "px";
     }
   }, [draft, id, defaultPrompt]);
   useEffect(() => {
@@ -387,6 +514,9 @@ function App() {
   useEffect(() => {
     if (!running) stop(false);
   }, [running]);
+  useEffect(() => {
+    if (info) sessionStorage.setItem("harness-config", JSON.stringify(config));
+  }, [config, info]);
   function changeSkill(n: Skill) {
     if (current) return;
     configure({
@@ -399,24 +529,13 @@ function App() {
   }
   function sample(n: Skill) {
     if (!info) return;
-    configure({
-      ...config,
-      example: n,
-      execute_tests: config.execute_tests && n === "testing",
-      skills:
-        n === "clarification"
-          ? [n]
-          : config.skills.includes("clarification")
-            ? ["clarification", n]
-            : [n],
-    });
-    setDraft(
-      n === "clarification" && !demo
-        ? "Реализуй поиск по записям. Сначала уточни у меня требования к данным и критерию поиска."
-        : config.execute_tests && n === "testing"
-          ? "Создай Python-модуль с функциями сложения, деления и вычисления факториала. Сохрани модуль и тесты pytest, запусти их и исправь найденные ошибки реализации."
-          : info.examples[n],
-    );
+    if (demo) configure({ ...config, example: n });
+    else
+      setDraft(
+        n === "testing" && config.mode === "execute"
+          ? starters.execute
+          : starters[n],
+      );
     input.current?.focus();
   }
   async function send(text: string) {
@@ -453,7 +572,12 @@ function App() {
       setDraft("");
       attach(undefined);
       scrollAway(false);
-      if (!current && window.innerWidth > 1100) inspect(true);
+      if (
+        !current &&
+        window.innerWidth > 1100 &&
+        (config.mode !== "none" || demo)
+      )
+        inspect(true);
       requestAnimationFrame(() => input.current?.focus());
     } catch (e) {
       fail(e);
@@ -506,6 +630,121 @@ function App() {
     <div className="composeWrap" ref={menu}>
       {!online && (
         <div className="notice error">Подключение к локальному серверу…</div>
+      )}
+      {settings.files && (
+        <div className="location">{info?.workspace} · чтение</div>
+      )}
+      {settings.mode !== "none" && !demo && (
+        <button className="location" onClick={() => open("settings")}>
+          <FileText />
+          {settings.project || "Новый проект"} ·{" "}
+          {
+            {
+              read: "чтение",
+              write: "создание файлов",
+              execute: "файлы и запуск",
+            }[settings.mode]
+          }
+          {settings.ask && settings.mode !== "read"
+            ? " · с подтверждением"
+            : ""}
+        </button>
+      )}
+      {current && settings.automatic && settings.project && !demo && !busy && (
+        <details className="accessPanel">
+          <summary>
+            Права сессии · {current.grants?.length || 0} разрешений ·{" "}
+            {current.blocked || 0} отказов
+          </summary>
+          <div>
+            {info?.root}/{settings.project}
+          </div>
+          {current.grants?.length ? (
+            <div>Разрешено · {current.grants.join(", ")}</div>
+          ) : null}
+          <small>
+            Выбор сбрасывает решения для этой папки и сохраняет диалог.
+          </small>
+          <div className="row">
+            {(["read", "ask", "workspace"] as const).map((mode) => (
+              <button
+                key={mode}
+                className="subtle"
+                onClick={async () => {
+                  try {
+                    const updated = await api<Session>(
+                      "sessions/" + current.id + "/permissions",
+                      {
+                        mode: mode === "read" ? "read" : "execute",
+                        ask: mode !== "workspace",
+                      },
+                    );
+                    setSessions((prev) =>
+                      prev.map((s) => (s.id === updated.id ? updated : s)),
+                    );
+                  } catch (e) {
+                    fail(e);
+                  }
+                }}
+              >
+                {
+                  {
+                    read: "Только чтение",
+                    ask: "Запрашивать",
+                    workspace: "Запись и запуск без вопросов",
+                  }[mode]
+                }
+              </button>
+            ))}
+          </div>
+        </details>
+      )}
+      {last?.approval && (
+        <div className="approval" role="alert">
+          <b>Подтверждение действия</b>
+          <p>
+            {last.approval.action} · {last.approval.target}
+          </p>
+          <p>
+            {last.approval.action === "fix_source"
+              ? last.approval.target.toLowerCase().includes("test")
+                ? "Добавит строку начальных данных в новый упавший тест. Проверки сохранятся."
+                : "Заменит реализацию после падения проверки"
+              : last.approval.action === "write_file"
+                ? "Сохранит файл в проекте"
+                : "Запустит код проекта без сети. Может создать окружение с разрешёнными зависимостями."}
+          </p>
+          <div className="row">
+            {last.approval.action !== "fix_source" && (
+              <button
+                className="subtle"
+                onClick={() =>
+                  api("sessions/" + id + "/approve", {
+                    id: last.approval?.id,
+                    allow: true,
+                    session: true,
+                  }).catch(fail)
+                }
+              >
+                Разрешить {last.approval.action} до конца сессии
+              </button>
+            )}
+            {[false, true].map((allow) => (
+              <button
+                key={String(allow)}
+                className={allow ? "primary" : "subtle"}
+                onClick={() =>
+                  api("sessions/" + id + "/approve", {
+                    id: last.approval?.id,
+                    allow,
+                  }).catch(fail)
+                }
+              >
+                {allow ? "Разрешить" : "Отклонить"}
+              </button>
+            ))}
+          </div>
+        </div>
       )}
       {error && (
         <div className="notice error" role="alert">
@@ -632,11 +871,28 @@ function App() {
             </button>
           </div>
           {dialog === "models" && info && settings.provider !== "demo" && (
-            <div className="popup">
+            <div
+              className="popup"
+              onKeyDown={(e) => {
+                if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                  e.preventDefault();
+                  const items = Array.from(
+                    e.currentTarget.querySelectorAll("button"),
+                  );
+                  items[
+                    (items.indexOf(e.target as HTMLButtonElement) +
+                      (e.key === "ArrowDown" ? 1 : -1) +
+                      items.length) %
+                      items.length
+                  ].focus();
+                }
+              }}
+            >
               <h3>{providers[settings.provider]}</h3>
               {info.models[settings.provider].map((m) => (
                 <button
                   key={m}
+                  autoFocus={m === config.model}
                   onClick={() => {
                     configure({ ...config, model: m });
                     open(null);
@@ -683,9 +939,16 @@ function App() {
               Новая сессия<kbd>Ctrl K</kbd>
             </button>
             <section className="skillList">
-              <h3>Скиллы</h3>
-              {names.map((n) => {
-                const s = skills[n],
+              <h3>Доступные навыки</h3>
+              {(demo
+                ? names
+                : (Object.keys(info?.catalog || skills) as Skill[])
+              ).map((n) => {
+                const s = skills[n] || {
+                    icon: Activity,
+                    label: info?.catalog[n]?.label,
+                    hint: info?.catalog[n]?.description,
+                  },
                   on = demo
                     ? n === settings.example
                     : settings.skills.includes(n);
@@ -798,15 +1061,28 @@ function App() {
             <div className="intro">
               <Scene />
               <h1>Над чем поработаем?</h1>
-              <p>Опишите задачу, а агент поможет с кодом, ревью и тестами.</p>
+              <p>Задайте вопрос, разберите идею или поработайте с проектом.</p>
               {composer}
               <div className="samples">
+                {!demo && (
+                  <button
+                    onClick={() => {
+                      setDraft(starters.plan);
+                      input.current?.focus();
+                    }}
+                  >
+                    <History />
+                    Составить план
+                  </button>
+                )}
                 {names.map((n) => {
                   const s = skills[n];
                   return (
                     <button key={n} className={n} onClick={() => sample(n)}>
                       <s.icon />
-                      {s.example}
+                      {n === "testing" && settings.mode === "execute"
+                        ? "Создать и проверить"
+                        : s.example}
                     </button>
                   );
                 })}
@@ -864,8 +1140,19 @@ function App() {
           info={info}
           close={() => open(null)}
           exists={!!current}
+          onModels={(provider, models) =>
+            setRemote((prev) => ({ ...prev, [provider]: models }))
+          }
           apply={(next) => {
-            if (current) reset(next);
+            if (current)
+              reset({
+                ...next,
+                create:
+                  next.project === current.settings.project &&
+                  next.project !== ""
+                    ? false
+                    : next.create,
+              });
             else {
               configure(next);
               open(null);

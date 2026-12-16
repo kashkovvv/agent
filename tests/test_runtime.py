@@ -1,8 +1,6 @@
 """Offline agent integration with actual project interpreters, no external model."""
 
 import json
-import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -25,33 +23,6 @@ def request(name, **kw):
             }
         ],
     )
-
-
-@pytest.fixture
-def isolated():
-    if (
-        not shutil.which("bwrap")
-        or subprocess.run(
-            [
-                "bwrap",
-                "--unshare-all",
-                "--ro-bind",
-                "/usr",
-                "/usr",
-                "--symlink",
-                "usr/lib",
-                "/lib",
-                "--symlink",
-                "usr/lib64",
-                "/lib64",
-                "--",
-                "/usr/bin/true",
-            ],
-            check=False,
-            capture_output=True,
-        ).returncode
-    ):
-        pytest.skip("Needs Linux with usable bubblewrap")
 
 
 def test_prepare_offline_and_manifests(tmp_path, monkeypatch):
@@ -287,3 +258,31 @@ def test_workspace_sessions(tmp_path, isolated, monkeypatch):
             )
 
     asyncio.run(verify())
+
+
+def test_uv_lock_is_frozen(tmp_path, isolated):
+    import shutil
+    import subprocess
+
+    if not shutil.which("uv"):
+        pytest.skip("uv not installed")
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname="fixture"\nversion="0.1.0"\nrequires-python=">=3.11"\ndependencies=[]\n'
+    )
+    subprocess.run(
+        [
+            "uv",
+            "lock",
+            "--offline",
+            "--no-config",
+            "--no-python-downloads",
+            "--cache-dir",
+            str(tmp_path / "cache"),
+        ],
+        cwd=tmp_path,
+        check=True,
+    )
+    lock = (tmp_path / "uv.lock").read_bytes()
+    (tmp_path / "test_sum.py").write_text("def test_sum(): assert 1+1==2")
+    result = runtime.project_run(tmp_path)
+    assert result["diagnosis"] == "passed" and (tmp_path / "uv.lock").read_bytes() == lock

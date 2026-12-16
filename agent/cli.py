@@ -7,8 +7,10 @@ from contextlib import nullcontext
 from dataclasses import asdict
 from math import isfinite
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import perf_counter
 from typing import TextIO
+from uuid import uuid4
 
 from openai import (
     APIConnectionError,
@@ -28,14 +30,19 @@ from agent.config import (
 )
 from agent.llm import (
     AICREW_KEY,
+    DEFAULT_TIMEOUT,
     OPENROUTER_KEY,
     AICrewLLM,
     FakeLLM,
     IncompleteStreamError,
     OpenAICompatLLM,
+    provider_models,
 )
+from agent.permissions import Decision, parse_answer
+from agent.progress import observer
 from agent.tools import TOOL_REGISTRY
 from agent.types import AgentProtocol, Event, ProviderCapacityError, Usage
+from agent.workspaces import access, default_root, save_root
 from evals.cache import CachedLLM
 
 
@@ -70,6 +77,7 @@ def _format_trace(events: list[Event], elapsed_ms: int, usage: Usage | None) -> 
             "path",
             "outcome",
             "environment",
+            "wait_ms",
             "command",
             "diagnosis",
             "exit_code",
@@ -99,6 +107,14 @@ def _safe_event(event: Event, tools: list[str]) -> dict:
             {
                 k: event.data[k]
                 for k in (
+                    "approval",
+                    "wait_ms",
+                    "setup_ms",
+                    "encode_us",
+                    "result_chars",
+                    "execution_id",
+                    "cancelled",
+                    "duration_ms",
                     "environment",
                     "diagnosis",
                     "interpreter",
@@ -124,6 +140,8 @@ def _safe_event(event: Event, tools: list[str]) -> dict:
                 data[key] = event.data[key]
         if isinstance(event.data.get("changed"), bool):
             data["changed"] = event.data["changed"]
+    if "context_chars" in event.data:
+        data["context_chars"] = event.data["context_chars"]
     if event.kind == "llm_client" and event.data.get("role") == "skill":
         data["role"] = "skill"
     if event.kind == "tool" and name not in tools and name not in ("limit", "invalid_call"):
@@ -157,9 +175,60 @@ def _model_error(exc: Exception, provider: str) -> str:
     return f"Ход завершился ошибкой ({type(exc).__name__}). Подробности доступны с --trace."
 
 
+class Console:
+    def __init__(self, json_mode: bool):
+        self.json_mode = json_mode
+
+    def stage(self, kind: str, name: str, phase: str) -> None:
+        if not self.json_mode and sys.stdin.isatty() and kind in ("skill", "tool"):
+            print(f"  · {name} {phase}", flush=True)
+        if self.json_mode and kind in ("skill", "tool"):
+            print(json.dumps({"progress": name + " " + phase}), flush=True)
+
+    def token(self, text: str) -> None:
+        pass
+
+    def approve(self, action: str, target: str) -> Decision:
+        description = {
+            "write_file": "Создать файл проекта",
+            "fix_source": "Добавить начальные данные в новый тест"
+            if "test" in target.lower()
+            else "Заменить реализацию после ошибки",
+            "run_tests": "Подготовить .venv и запустить pytest без сети",
+            "run_program": "Выполнить в изоляции",
+        }.get(action, action)
+        options = (
+            "[да/нет]"
+            if action == "fix_source"
+            else f"Для всех {action} в этом проекте до конца сессии введите сессия. [да/нет/сессия]"
+        )
+        request_id = uuid4().hex
+        question = f"{description} · {target!r} — разрешить? {options}"
+        while True:
+            if self.json_mode:
+                print(json.dumps({"approval": question, "id": request_id}), flush=True)
+                frame = json.loads(input())
+                answer = (
+                    frame.get("answer")
+                    if isinstance(frame, dict) and frame.get("id") == request_id
+                    else None
+                )
+            elif sys.stdin.isatty():
+                answer = input(question + " ")
+            else:
+                return "deny"
+            result = parse_answer(answer) if isinstance(answer, str) else None
+            if result and not (result == "session" and action == "fix_source"):
+                return result
+            question = (
+                f"{description} · {target!r}. Введите да (д, yes, y) или нет (н, no, n). " + options
+            )
+
+
 def _dialogue(
     agent: AgentProtocol, args: argparse.Namespace, config: AgentConfig, trace_file: TextIO | None
 ) -> int:
+    session_id = uuid4().hex
     turn = 0
     previous: list[Event] = []
     session: PromptSession[str] | None = None
@@ -202,10 +271,13 @@ def _dialogue(
         started = perf_counter()
         error = None
         reply = None
+        token = observer.set(Console(args.json_stdio))
         try:
             reply = agent.send(text)
         except Exception as exc:  # noqa: BLE001 - Save the trace of any failed turn.
             error = _model_error(exc, args.provider)
+        finally:
+            observer.reset(token)
         elapsed_ms = round((perf_counter() - started) * 1000)
         if reply is not None and not args.json_stdio:
             print(f"Агент: {reply}")
@@ -218,17 +290,25 @@ def _dialogue(
             if trace_file is not None:
                 record = {
                     "provider": args.provider,
+                    "session_id": session_id,
+                    "run_id": uuid4().hex,
                     "model": args.model,
                     "config": config.name,
                     "turn": turn,
-                    "status": "error" if error is not None else "ok",
+                    "status": "error"
+                    if error is not None
+                    else (getattr(agent, "outcome", "ok") if config.name == "auto" else "ok"),
                     "ms": elapsed_ms,
                     "usage": asdict(usage) if usage is not None else None,
                     "events": [_safe_event(event, config.tools) for event in events],
                 }
                 trace_file.write(json.dumps(record, ensure_ascii=False) + "\n")
                 trace_file.flush()
-            if args.trace:
+            if args.trace and not (
+                config.name == "auto"
+                and args.json_stdio
+                and all(e.kind == "llm_client" for e in events)
+            ):
                 trace = _format_trace(events, elapsed_ms, usage)
                 if not args.json_stdio:
                     print(trace)
@@ -273,7 +353,7 @@ def main(argv: list[str] | None = None) -> int:
         help="Добавить скил к конфигурации. Можно указать несколько раз.",
     )
     parser.add_argument("--max-tool-calls", type=int, help="Лимит инструментов за ход")
-    parser.add_argument("--config", default="bare", help="Имя варианта или путь к YAML.")
+    parser.add_argument("--config", default=None, help="Имя варианта или путь к YAML.")
     parser.add_argument("--check-config", action="store_true", help="Проверить конфиг без API.")
     parser.add_argument("--provider", choices=("openrouter", "aicrew"), default="openrouter")
     parser.add_argument("--model", help="Идентификатор модели у выбранного провайдера.")
@@ -287,7 +367,7 @@ def main(argv: list[str] | None = None) -> int:
         "--timeout",
         type=_positive_timeout,
         metavar="SECONDS",
-        help="Таймаут SDK (по умолчанию 60 с).",
+        help=f"Таймаут SDK (по умолчанию {DEFAULT_TIMEOUT:g} с).",
     )
     parser.add_argument("--trace", action="store_true", help="Печатать события, время и токены.")
     parser.add_argument(
@@ -295,43 +375,113 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--no-cache", action="store_true", help="Отключить кэш ответов.")
     parser.add_argument("--cache-dir", type=Path, default=Path("evals/cache"), help="Папка кэша.")
+    parser.add_argument("--workspace", type=Path, help="Рабочая папка инструментов.")
+    parser.add_argument("--access", choices=["none", "read", "write", "execute"])
+    parser.add_argument("--ask", action="store_true", help="Подтверждать каждую запись и запуск")
+    parser.add_argument("--save-root", type=Path, help="Сохранить корень проектов и выйти")
+    parser.add_argument("--new-project", help="Создать проект внутри стандартного каталога")
     parser.add_argument(
-        "--workspace", type=Path, default=Path("."), help="Рабочая папка инструментов."
+        "--disable-skill", action="append", default=[], help="Исключить навык из AUTO"
+    )
+    parser.add_argument(
+        "--list-models", action="store_true", help="Получить список моделей провайдера"
     )
     args = parser.parse_args(argv)
+    if args.list_models:
+        try:
+            print("\n".join(provider_models(args.provider)))
+        except (ValueError, OpenAIError, OSError) as exc:
+            print(_model_error(exc, args.provider), file=sys.stderr)
+            return 1
+        return 0
+    if args.save_root:
+        save_root(args.save_root)
+        print(default_root())
+        return 0
+    if not args.config:
+        args.config = (
+            "auto"
+            if args.disable_skill
+            or args.access is not None
+            or (sys.stdin.isatty() and not args.skill and not args.tool)
+            else "bare"
+        )
+    if args.access is None:
+        if args.config == "auto" and not args.tool:
+            args.access = "execute"
+            args.ask = True
+        else:
+            args.access = "none"
     if not args.check_config and (args.model is None or not args.model.strip()):
         parser.error("для диалога укажи --model")
 
     try:
+        from agent.catalog import CATALOG
+
         config = load_config(args.config, extra_skills=args.skill)
+        if args.disable_skill:
+            if config.name != "auto" or set(args.disable_skill) - CATALOG.keys():
+                raise ConfigError("--disable-skill требует известный навык и auto")
+            config.available = [k for k in CATALOG if k not in args.disable_skill]
         if args.max_tool_calls is not None:
             if args.max_tool_calls < 1:
                 raise ConfigError("--max-tool-calls должен быть положительным")
             config.max_tool_calls = args.max_tool_calls
-        config.tools = list(dict.fromkeys([*config.tools, *args.tool]))
+        config.tools = list(dict.fromkeys([*config.tools, *args.tool, *access(args.access)]))
+        if args.access != "none" and config.name != "auto":
+            raise ConfigError("--access требует auto")
+        fresh = bool(args.new_project) or (
+            config.name == "auto" and bool(config.tools) and args.workspace is None
+        )
+        if fresh and not args.check_config:
+            from agent.workspaces import project
+
+            args.workspace = project(default_root(), args.new_project or uuid4().hex, create=True)
+        args.workspace = (args.workspace or Path(".")).expanduser().resolve()
+        if config.name == "auto" and config.tools and not (fresh and args.check_config):
+            from agent.runtime import project_root
+
+            project_root(args.workspace)
+        if args.ask and config.name != "auto":
+            raise ConfigError("--ask требует конфигурацию auto")
         if args.analysis_model is not None and (
-            not args.analysis_model.strip() or not config.skills
+            not args.analysis_model.strip() or (not config.skills and config.name != "auto")
         ):
             raise ConfigError("--analysis-model требует имя модели и конфиг со скилом.")
         if args.analysis_no_reasoning and (args.provider != "openrouter" or not config.skills):
             raise ConfigError("--analysis-no-reasoning требует OpenRouter и конфиг со скилом.")
 
         if args.check_config:
-            build_agent(config, llm_client=FakeLLM([]), workspace=args.workspace)
+            with TemporaryDirectory() if fresh else nullcontext() as folder:
+                build_agent(config, llm_client=FakeLLM([]), workspace=folder or args.workspace)
             print(f"Вариант: {config.name}")
-            print(f"Скилы: {', '.join(skill.name for skill in config.skills) or 'нет'}")
+
+            if config.name == "auto":
+                print(
+                    "Автоматический выбор · "
+                    + ", ".join(CATALOG if config.available is None else config.available)
+                )
+            else:
+                print(f"Скилы: {', '.join(skill.name for skill in config.skills) or 'нет'}")
             print(f"Инструменты: {', '.join(config.tools) or 'нет'}")
             if config.tools:
-                print(f"Рабочая папка: {args.workspace.resolve()}")
+                print(
+                    "Рабочая папка: новый проект" if fresh else f"Рабочая папка: {args.workspace}"
+                )
                 print(f"Лимит вызовов на ход: {config.max_tool_calls}")
             return 0
 
-        cache_enabled = not args.no_cache and not {
-            "write_file",
-            "run_python",
-            "run_tests",
-            "fix_source",
-        }.intersection(config.tools)
+        cache_enabled = (
+            config.name != "auto"
+            and not args.no_cache
+            and not {
+                "write_file",
+                "run_python",
+                "run_tests",
+                "run_program",
+                "fix_source",
+            }.intersection(config.tools)
+        )
         client_class = AICrewLLM if args.provider == "aicrew" else OpenAICompatLLM
         cache_dir = args.cache_dir / "aicrew" if args.provider == "aicrew" else args.cache_dir
         llm_client = CachedLLM(
@@ -365,6 +515,13 @@ def main(argv: list[str] | None = None) -> int:
             workspace=args.workspace,
         )
 
+        agent.ask = args.ask
+        if args.json_stdio and fresh:
+            print(json.dumps({"workspace": str(args.workspace)}), flush=True)
+        if not args.json_stdio and sys.stdin.isatty():
+            print(
+                f"Harness · {args.provider}/{args.model} · навыки {analysis_model} · {args.workspace} · {', '.join(config.tools) or 'без инструментов'}"
+            )
         try:
             trace_file = args.trace_file.open("a", encoding="utf-8") if args.trace_file else None
         except OSError as exc:

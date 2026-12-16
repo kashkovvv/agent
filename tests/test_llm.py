@@ -123,7 +123,7 @@ def test_openrouter_client_returns_text_and_usage(monkeypatch: pytest.MonkeyPatc
         base_url="https://openrouter.ai/api/v1",
         api_key="test-key",
         max_retries=1,
-        timeout=60.0,
+        timeout=180.0,
     )
     sdk_client.chat.completions.create.assert_called_once_with(
         model="example/model",

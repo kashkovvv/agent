@@ -5,6 +5,11 @@ export type Settings = {
   model: string;
   analysis: string;
   skills: Skill[];
+  automatic: boolean;
+  mode: "none" | "read" | "write" | "execute";
+  project: string;
+  create: boolean;
+  ask: boolean;
   files: boolean;
   execute_tests: boolean;
   example: Skill;
@@ -14,6 +19,8 @@ export type Info = {
   examples: Record<Skill, string>;
   configured: Record<string, boolean>;
   workspace: string | null;
+  root?: string;
+  catalog: Record<string, { label: string; description: string }>;
   runtime: boolean;
 };
 export type Trace = {
@@ -46,7 +53,8 @@ export type Trace = {
 };
 export type Run = {
   text: string;
-  status: "running" | "waiting" | "done" | "error" | "cancelled";
+  approval?: { action: string; id: string; target: string };
+  status: "partial" | "running" | "waiting" | "done" | "error" | "cancelled";
   reply: string;
   questions: string[];
   error: string;
@@ -54,12 +62,23 @@ export type Run = {
   active?: { kind: string; name: string; phase: string; skill: string };
   ms: number;
 };
-export type Session = { id: string; settings: Settings; runs: Run[] };
+export type Session = {
+  grants?: string[];
+  blocked?: number;
+  id: string;
+  settings: Settings;
+  runs: Run[];
+};
 export const defaults: Settings = {
   provider: "aicrew",
   model: "nemo-think",
   analysis: "nemo-fast",
-  skills: ["clarification"],
+  automatic: true,
+  mode: "execute",
+  project: "",
+  create: true,
+  ask: true,
+  skills: ["clarification", "review", "testing"],
   files: false,
   execute_tests: false,
   example: "clarification",

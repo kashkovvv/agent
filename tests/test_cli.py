@@ -564,7 +564,8 @@ def test_providers_use_separate_keys_and_cache(tmp_path, monkeypatch, capsys) ->
     aicrew_sdk.chat.completions.create.assert_called_once()
 
 
-def test_terminal_paste_is_one_turn(monkeypatch) -> None:
+def test_terminal_paste_is_one_turn(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(cli, "default_root", lambda: tmp_path)
     from prompt_toolkit.application import create_app_session
     from prompt_toolkit.input import create_pipe_input
     from prompt_toolkit.output import DummyOutput
@@ -621,3 +622,23 @@ def test_details_local_only_and_compact_trace(monkeypatch, tmp_path, capsys):
     assert "ValueError: example" in details and len(fake.calls)==2
     assert "example" not in trace.read_text()
     assert json.loads(trace.read_text())["events"][1]["data"]["exit_code"]==1
+
+
+def test_auto_default_workspace_and_permissions(tmp_path, monkeypatch, capsys):
+    from agent.workspaces import access
+
+    monkeypatch.setattr(cli, "default_root", lambda: tmp_path)
+    assert cli.main(["--config", "auto", "--check-config"]) == 0
+    assert ", ".join(access("execute")) in capsys.readouterr().out
+    assert not list(tmp_path.iterdir())
+
+    def dialogue(agent, args, config, trace_file):
+        assert agent.ask
+        assert config.tools == access("execute")
+        assert agent.workspace.parent == tmp_path
+        assert agent.workspace.is_dir()
+        return 0
+
+    monkeypatch.setattr(cli, "_dialogue", dialogue)
+    monkeypatch.setattr(cli, "OpenAICompatLLM", lambda **kw: cli.FakeLLM([]))
+    assert cli.main(["--config", "auto", "--model", "test"]) == 0

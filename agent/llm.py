@@ -31,7 +31,7 @@ from agent.types import (
     Usage,
 )
 
-DEFAULT_TIMEOUT = 60.0
+DEFAULT_TIMEOUT = 180.0
 OPENROUTER_KEY = "OPENROUTER_API_KEY"
 AICREW_KEY = "AICREW_API_KEY"
 OPENROUTER_URL = "https://openrouter.ai/api/v1"
@@ -154,6 +154,11 @@ class TracedLLM:
         )
         started = perf_counter()
         event = Event(kind="llm_client", name=self._model_name)
+        if tool_options.get("tools") and any(
+            t.get("function", {}).get("name", "").startswith("skill_")
+            for t in tool_options.get("tools") or []
+        ):
+            event.data["context_chars"] = sum(len(str(m)) for m in messages)
         if self._role is not None:
             event.data["role"] = self._role
 
@@ -173,6 +178,10 @@ class TracedLLM:
         except Exception as exc:
             event.status = "error"
             event.data.update(error=str(exc), type=type(exc).__name__)
+            raise
+        except BaseException:
+            event.status = "error"
+            event.data["cancelled"] = True
             raise
         finally:
             event.ms = round((perf_counter() - started) * 1000)
@@ -315,6 +324,8 @@ class AICrewLLM:
 
         with stream:
             for chunk in stream:
+                if getattr(observer.get(), "cancelled", False):
+                    stage("llm_client", self.model, "cancelled")
                 if chunk.usage is not None:
                     usage = Usage(
                         chunk.usage.prompt_tokens or 0, chunk.usage.completion_tokens or 0
@@ -361,3 +372,17 @@ class AICrewLLM:
         return LLMResponse(
             text="".join(parts), usage=usage, tool_calls=[calls[i] for i in sorted(calls)]
         )
+
+
+def provider_models(provider: str) -> list[str]:
+    """Refresh only on operator request, keeping the offline presets usable."""
+    import re
+
+    factory = {"aicrew": AICrewLLM, "openrouter": OpenAICompatLLM}[provider]
+    client = factory("catalog", timeout=5)._sdk_client
+    with client:
+        page = client.with_options(max_retries=0).models.list()
+        ids = sorted({item.id for item in page.data if re.fullmatch(r"[\w.:/-]{1,150}", item.id)})
+    if not ids:
+        raise ValueError("Empty catalog")
+    return ids

@@ -1,7 +1,8 @@
 import { useEffect, useRef } from "react";
 
 // A tiny landscape drawn on an integer grid. One stable seed across sessions.
-function paint(c: CanvasRenderingContext2D) {
+function paint(c: CanvasRenderingContext2D, tick: number, state: string) {
+  c.clearRect(0, 0, 360, 100);
   let seed = 719;
   const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
   function box(x: number, y: number, w: number, h: number, color: string) {
@@ -143,28 +144,20 @@ function paint(c: CanvasRenderingContext2D) {
     let x = 100 + random() * 158;
     box(x, 62 + random() * 12, 1, 1, random() > 0.5 ? "#ffbf90" : "#db95ff");
   }
-  // The terminal mascot, with a larger silhouette for the workspace.
+  // Same pose as agent.tui._CAT. The star moves independently of the ears.
   const sprite = [
-    "  LL            LL      ",
-    "  LPL          LPL      ",
-    "  LPPL        LPPL      ",
-    "  LPPPLLLLLLLLPPPL      ",
-    "  LPVVVVVVVVVVVVVL      ",
-    " LVVVVVVVVVVVVVVVVS     ",
-    " LVVDDDDDDDDDDDDVVS     ",
-    " LVDDBBBBBBBBBBDDVV    L",
-    " VSDDBBWWBBBWWBBDVS   LV",
-    " VSDDBBEEBBBEEBBDVS   VV",
-    " VSDDBBEEBBBEEBBDVS   VS",
-    "  VSDPPBBBBBBBPPDS    VS",
-    "   VSSDDDDDDDDDSS     VS",
-    "     SVVVVVVVVS      VS ",
-    "    LVVVLWWLVVVS    VVS ",
-    "    LVVVVLLVVVVVS  VVS  ",
-    "   LVVSVVVVVVSVVSSVVS   ",
-    "   LVVSVVVVVVSVVSSSS    ",
-    "   LLLSSLLSLLSLLSS      ",
-    "   SSSSSSSSSSSSSS       ",
+    "   LL        LL",
+    "   LPL      LPL",
+    "   LPPVVVVVVPPV",
+    "  LVVVVVVVVVVVVS",
+    "  LVVDDDDDDDDVVS   LL",
+    "  LVDDWWDDWWDDVS  LV",
+    "  VSDDEEDDEEDVVS LVVV",
+    "   VSPPDPPDPPSV    VS",
+    "    SSSVVVVSSS    VS",
+    "     VVLWWLVVV   VS",
+    "     VVVLLVVVVVSVS",
+    "    LLLVSSVLLLSSS",
   ];
   const colors: Record<string, string> = {
     L: "#ddbeff",
@@ -172,29 +165,111 @@ function paint(c: CanvasRenderingContext2D) {
     V: "#ab7afb",
     S: "#7040bc",
     D: "#27183f",
-    B: "#130e21",
-    E: "#82f6ef",
+    E:
+      state === "error"
+        ? "#ff928e"
+        : state === "permission"
+          ? "#ffbf6c"
+          : state === "tool"
+            ? "#bdaaff"
+            : state === "done"
+              ? "#89ffac"
+              : state === "waiting"
+                ? "#ffeeb0"
+                : "#82f6ef",
     W: "#f8ffff",
   };
-  sprite.forEach((s, y) =>
-    [...s].forEach((ch, x) => {
-      if (ch !== " ") box(160 + 2 * x, 35 + 2 * y, 2, 2, colors[ch]);
-    }),
-  );
+  // A glint catches the cat's eye, followed by an ear flick and a blink.
+  const phase = tick % 72;
+  const watching = phase >= 14 && phase < 34;
+  const blink = phase === 35 || phase === 36 || phase === 63;
+  const breath = Math.round(Math.sin((tick * Math.PI) / 18));
+  const lift = breath + Number(watching);
+  const starX = 211 + Math.round(2 * Math.sin((tick * Math.PI) / 36));
+  const starY =
+    43 - Math.round(2 * Math.sin((tick * Math.PI) / 24)) - 3 * Number(watching);
+  const ray = 4 + Math.round(Math.cos((tick * Math.PI) / 9)) + Number(watching);
+  const halo = c.createRadialGradient(starX, starY, 1, starX, starY, 11);
+  halo.addColorStop(0, watching ? "#fff6cbba" : "#edd6ff99");
+  halo.addColorStop(1, "#e1baff00");
+  c.fillStyle = halo;
+  c.fillRect(starX - 11, starY - 11, 22, 22);
+  box(starX - ray, starY - 1, 2 * ray + 1, 3, colors.W);
+  box(starX - 1, starY - ray, 3, 2 * ray + 1, colors.W);
+  box(starX - 2, starY - 2, 5, 5, colors.W);
+  if (watching) {
+    box(starX - 7, starY + 4, 2, 2, colors.L);
+    box(starX + 5, starY - 5, 1, 1, colors.W);
+  }
+
+  // Keep the neck behind the head as it lifts.
+  box(168, 64, 27, 2, colors.V);
+  sprite.forEach((row, y) => {
+    [...row].forEach((ch, x) => {
+      if (ch === " ") return;
+      const tail = x >= 16;
+      const head = !tail && y <= 8;
+      const flick = y < 2 && x >= 12 && [17, 18, 21].includes(phase);
+      const wag = tail
+        ? Math.round((Math.sin((tick * Math.PI) / 16) * (11 - y)) / 2)
+        : 0;
+      const px = 153 + 3 * x + wag + Number(flick);
+      const py = 39 + 3 * y - (head ? lift : 0) + Number(flick);
+      const eye = head && (ch === "W" || ch === "E");
+      box(px, py, 3, 3, eye ? colors.D : colors[ch]);
+    });
+  });
+  for (const x of [171, 183]) {
+    const left = x + Number(watching);
+    const top = 54 - lift - Number(watching);
+    if (!blink) box(left, top, 6, 3, colors.W);
+    box(left, top + 3, 6, blink ? 1 : 3, colors.E);
+  }
 }
-export function Scene() {
+export function Scene({ state = "idle" }: { state?: string }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const ctx = canvas.current?.getContext("2d");
-    if (ctx) paint(ctx);
-  }, []);
+    if (!ctx) return;
+    if (state !== "idle") ctx.setTransform(1, 0, 0, 1, -156, -30);
+    const reduce = matchMedia("(prefers-reduced-motion: reduce)");
+    let frame = 0,
+      timer = 0;
+    const render = () => {
+      clearInterval(timer);
+      paint(ctx, 0, state);
+      if (
+        !reduce.matches &&
+        !document.hidden &&
+        ["idle", "running", "waiting", "tool", "permission"].includes(state)
+      )
+        timer = window.setInterval(
+          () => paint(ctx, ++frame, state),
+          state === "tool"
+            ? 58
+            : state === "running"
+              ? 72
+              : state === "permission"
+                ? 160
+                : 100,
+        );
+    };
+    render();
+    reduce.addEventListener("change", render);
+    document.addEventListener("visibilitychange", render);
+    return () => {
+      clearInterval(timer);
+      reduce.removeEventListener("change", render);
+      document.removeEventListener("visibilitychange", render);
+    };
+  }, [state]);
   return (
     <canvas
       aria-hidden
       ref={canvas}
-      width="360"
-      height="100"
-      className="scene"
+      width={state === "idle" ? 360 : 64}
+      height={state === "idle" ? 100 : 50}
+      className={state === "idle" ? "scene" : "tinyCat"}
     />
   );
 }

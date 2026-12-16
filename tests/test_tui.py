@@ -581,3 +581,52 @@ def test_clipboard_helper_receives_exact_text(tmp_path, monkeypatch):
             )
 
     asyncio.run(run())
+
+
+def test_auto_tools_and_explicit_opt_out(capsys) -> None:
+    from agent.workspaces import access
+
+    async def run() -> None:
+        app = AgentApp()
+        app.automatic = True
+        async with app.run_test(size=(110, 60)) as pilot:
+            await pilot.pause()
+            assert "--ask" in app.arguments()
+            assert not app.checked("run_python")
+            for key in access("execute"):
+                assert app.checked(key)
+                app.query_one("#" + key, Checkbox).value = False
+            await pilot.pause()
+            args = app.arguments(check=True)
+        assert cli.main(args) == 0
+        assert "Инструменты: нет" in capsys.readouterr().out
+
+    asyncio.run(run())
+
+
+def test_compact_session_title() -> None:
+    from agent.tui import SessionTitle
+
+    async def run() -> None:
+        app = AgentApp()
+        app.automatic = True
+        async with app.run_test(size=(110, 30)) as pilot:
+            app.query_one("#workspace", Input).value = "./workspace/"
+            app.show_chat(True)
+            title = app.query_one(SessionTitle)
+            title.configure(app.arguments())
+            for width in (110, 60, 40, 28, 110):
+                await pilot.resize_terminal(width, 24)
+                await pilot.pause()
+                line = app.screen._compositor.render_strips()[title.region.y].text
+                assert "Авто" in line and "nemo-" in line
+                assert "read_file" not in line and "/" not in line
+                if width >= 40:
+                    assert "workspace" in line and "nemo-think" in line
+                if width >= 60:
+                    assert "AICrew" in line
+            assert "read_file" in str(title.tooltip)
+            title.set_workspace("/tmp/новый проект")
+            assert "новый проект" in title.render().plain
+
+    asyncio.run(run())

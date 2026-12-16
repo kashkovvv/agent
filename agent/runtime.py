@@ -11,6 +11,7 @@ from importlib.metadata import distribution
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from threading import Lock
+from time import perf_counter
 
 from packaging.requirements import Requirement
 from packaging.specifiers import SpecifierSet
@@ -20,7 +21,7 @@ from agent.execution import capture
 from agent.progress import stage
 
 _SETUP = Lock()
-TIMEOUT = 20
+TIMEOUT = 120
 ENV = {
     "PATH": "/usr/bin:/bin",
     "LANG": "C.UTF-8",
@@ -52,19 +53,54 @@ def _manifest(root: Path, name: str) -> str:
     return path.read_text(encoding="utf-8")
 
 
+def _uv_export(root: Path) -> list[str]:
+    """Read a frozen lock without running project hooks on the host."""
+    uv = shutil.which("uv")
+    if not uv or not _manifest(root, "uv.lock").strip():
+        raise ValueError("Missing uv executable or empty uv.lock")
+    sandbox = _sandbox(root)
+    sandbox.extend(["--ro-bind", str(Path(uv).resolve()), "/uv"])
+    report = isolated(
+        root,
+        [
+            "/uv",
+            "export",
+            "--offline",
+            "--no-config",
+            "--no-python-downloads",
+            "--no-build",
+            "--frozen",
+            "--no-emit-project",
+            "--no-header",
+            "--no-annotate",
+            "--no-hashes",
+            "--no-dev",
+            "--cache-dir",
+            "/tmp/cache",
+        ],
+        sandbox,
+    )
+    if report["exit_code"] or report["truncated"]:
+        raise ValueError("Cannot export uv.lock offline. Supply a prepared .venv")
+    return [line for line in report["stdout"].splitlines() if line.strip()]
+
+
 def requirements(root: Path) -> list[str]:
     meta = tomllib.loads(_manifest(root, "pyproject.toml"))
     project = meta.get("project", {})
-    if any((root / lock).exists() for lock in ("uv.lock", "poetry.lock", "Pipfile.lock")) or (
-        {"poetry", "uv"} & meta.get("tool", {}).keys()
+    locked = (root / "uv.lock").exists()
+    if any((root / lock).exists() for lock in ("poetry.lock", "Pipfile.lock")) or (
+        "poetry" in meta.get("tool", {}) or ("uv" in meta.get("tool", {}) and not locked)
     ):
         raise ValueError("Prepare .venv with the project's lock manager first (uv/Poetry)")
     if not SpecifierSet(project.get("requires-python", "")).contains(
         ".".join(map(str, sys.version_info[:3]))
     ):
         raise ValueError("Incompatible requires-python; supply a compatible .venv")
-    items = list(project.get("dependencies", []))
+    items = _uv_export(root) if locked else list(project.get("dependencies", []))
     for name in ("requirements.txt", "requirements-dev.txt"):
+        if locked and (root / name).exists():
+            raise ValueError("Conflicting requirements and uv.lock. Supply a prepared .venv")
         for line in _manifest(root, name).splitlines():
             item = line.split("#")[0].strip()
             if item and item != "-r requirements.txt":
@@ -107,6 +143,13 @@ def _seed_pytest(site: Path) -> None:
 
 
 def prepare(root: Path) -> dict:
+    start = perf_counter()
+    setup = _prepare(root)
+    setup["setup_ms"] = round((perf_counter() - start) * 1000)
+    return setup
+
+
+def _prepare(root: Path) -> dict:
     project_root(root.resolve())
     folder = root / ".venv"
     with _SETUP:
@@ -142,6 +185,7 @@ def prepare(root: Path) -> dict:
                         "install",
                         "--no-cache-dir",
                         "--only-binary=:all:",
+                        *(["--no-deps"] if (root / "uv.lock").exists() else []),
                         "--target",
                         str(site),
                         *deps,
@@ -149,7 +193,7 @@ def prepare(root: Path) -> dict:
                     {**ENV, "PIP_CONFIG_FILE": os.devnull},
                     100,
                 )
-                if install["exit_code"] or install["timed_out"]:
+                if install["exit_code"] or install["timed_out"] or install["cancelled"]:
                     return {
                         **install,
                         "environment": "install_failed",
@@ -229,6 +273,8 @@ def junit(data: bytes) -> dict[str, int] | None:
 def diagnose(result: dict) -> str:
     out = result["stdout"] + result["stderr"]
     code = result["exit_code"]
+    if result.get("cancelled"):
+        return "cancelled"
     if result["timed_out"]:
         return "timeout"
     if result["stderr"].startswith("bwrap:"):
@@ -255,6 +301,38 @@ def diagnose(result: dict) -> str:
     if tests and tests["passed"] and not (tests["failed"] or tests["errors"]):
         return "passed" if tests["passed"] == tests["total"] else "partial"
     return "unconfirmed"
+
+
+def isolated(root: Path, command: list[str], sandbox: list[str], *, python: bool = False) -> dict:
+    env = {
+        **ENV,
+        "HOME": "/tmp",
+        "GOCACHE": "/tmp/cache",
+        "GOPROXY": "off",
+        "CARGO_NET_OFFLINE": "true",
+    }
+    if python:
+        env.update(VIRTUAL_ENV="/project/.venv", PATH="/project/.venv/bin:" + ENV["PATH"])
+    result = capture(
+        root,
+        [
+            *sandbox,
+            "--",
+            "/usr/bin/prlimit",
+            "--as=2147483648",
+            f"--cpu={max(1, int(TIMEOUT))}",
+            "--nproc=256",
+            "--fsize=16777216",
+            "--core=0",
+            "--nofile=256",
+            "--",
+            *command,
+        ],
+        env,
+        TIMEOUT,
+    )
+    result.update(working_directory="/project", command=" ".join(command), argv=command)
+    return result
 
 
 def project_run(root: Path, code: str | None = None) -> dict:
@@ -286,23 +364,7 @@ def project_run(root: Path, code: str | None = None) -> dict:
     with NamedTemporaryFile() as report:
         if code is None:
             sandbox.extend(["--bind", report.name, "/tmp/harness.xml"])
-        result = capture(
-            root,
-            [
-                *sandbox,
-                "--",
-                "/usr/bin/prlimit",
-                "--as=2147483648",
-                "--cpu=20",
-                "--fsize=16777216",
-                "--core=0",
-                "--nofile=256",
-                "--",
-                *command,
-            ],
-            {**ENV, "VIRTUAL_ENV": "/project/.venv", "PATH": "/project/.venv/bin:" + ENV["PATH"]},
-            TIMEOUT,
-        )
+        result = isolated(root, command, sandbox, python=True)
         if code is None:
             result["tests"] = junit(report.read(2**20 + 1))
     result.update(
@@ -311,6 +373,8 @@ def project_run(root: Path, code: str | None = None) -> dict:
         working_directory="/project",
         command=" ".join(command if code is None else command[:-1]),
     )
+    if code is not None:
+        result.pop("argv", None)
     if code is None:
         result["diagnosis"] = diagnose(result)
         result["cases"] = re.findall(

@@ -38,9 +38,12 @@ from textual.widgets import (
 )
 from textual.widgets._select import SelectCurrent, SelectOverlay
 
+from agent.catalog import CATALOG
 from agent.config import load_config
+from agent.llm import DEFAULT_TIMEOUT
 from agent.menu import MODELS, PROXY_VARIABLES, SKILL_LABELS
 from agent.tools import TOOL_REGISTRY
+from agent.workspaces import access
 
 # Two square pixels per terminal cell, top and bottom respectively.
 _CAT = (
@@ -261,6 +264,7 @@ class ConfigSelect(Select[str]):
         ("Ревью кода", "review"),
         ("Тестирование", "testing"),
         ("bare · без скилов", "bare"),
+        ("Авто · универсальный помощник", "auto"),
         ("prompt_only · промпт", "prompt_only"),
         ("Свой YAML", "custom"),
     )
@@ -460,8 +464,74 @@ class Composer(TextArea):
                 self.insert("\n")
 
 
+class SessionTitle(Static):
+    """Keep the conversation header compact. Show session details on hover."""
+
+    def configure(self, args: list[str]) -> None:
+        options = dict(arg.split("=", 1) for arg in args if "=" in arg)
+        config = options["--config"]
+        self.mode = SKILL_LABELS.get(
+            config,
+            {
+                "auto": "Авто",
+                "bare": "Чат",
+                "prompt_only": "Промпт",
+            }.get(config, Path(config).stem),
+        )
+        if "--skill" in options:
+            self.mode = "Навыки"
+        self.model = options["--model"]
+        self.provider = "AICrew" if options["--provider"] == "aicrew" else "OpenRouter"
+        self.details = [f"{self.provider} · {self.model}"]
+        if analysis := options.get("--analysis-model"):
+            self.details.append(f"Модель навыков · {analysis}")
+        for flag, label in (("--skill=", "Навыки"), ("--tool=", "Инструменты")):
+            values = [arg.removeprefix(flag) for arg in args if arg.startswith(flag)]
+            if values:
+                if flag == "--skill=":
+                    values.insert(0, config)
+                self.details.append(label + " · " + ", ".join(values))
+        self.set_workspace(options.get("--workspace", ""))
+
+    def set_workspace(self, path: str) -> None:
+        self.folder = (Path(path).name or Path.cwd().name) if path else ""
+        self.tooltip = Text("\n".join([*self.details, path]).rstrip())
+        self.refresh()
+
+    def render(self) -> Text:
+        width = self.size.width
+        if not width or not hasattr(self, "mode"):
+            return Text()
+        title = Text(" AGENT ", style="bold #110a1c on #c29aff", no_wrap=True)
+        mode = Text(self.mode, style="bold #d6afff")
+        mode.truncate(max(4, width // 4), overflow="ellipsis")
+        title.append("  ").append(mode)
+        folder = Text(self.folder, style="#90e7e1")
+        folder.truncate(min(36, width // 3), overflow="ellipsis")
+        room = width - title.cell_len - 2
+        if folder and room >= folder.cell_len + 11:
+            room -= folder.cell_len + 2
+        else:
+            folder = Text()
+        if room > 2:
+            title.append("  ")
+            model = Text(self.model, style="#f3edff")
+            provider = Text(self.provider + " · ", style="#b7a5cd")
+            if provider.cell_len + model.cell_len <= room:
+                title.append(provider)
+                room -= provider.cell_len
+            model.truncate(room, overflow="ellipsis")
+            title.append(model)
+        if folder:
+            title.append(" " * (width - title.cell_len - folder.cell_len - 1)).append(folder)
+        title.truncate(width, overflow="ellipsis")
+        return title
+
+
 class AgentApp(App):
     TITLE = "Agent"
+    automatic = False
+    _auto_tools = False
     BINDINGS: ClassVar = [
         Binding(
             "ctrl+shift+c,ctrl+insert,f6", "copy_selection", "Копировать", show=False, priority=True
@@ -508,7 +578,7 @@ class AgentApp(App):
     .stack #utilities { grid-size: 1; grid-gutter: 1 0; height: 3; }
     #check-result { width: 100%; max-width: 84; height: auto; margin-top: 1; color: #90e7e1; }
     #check-result.failed { color: #ffa89c; }
-    #tools { height: auto; }
+    #tools, #available-skills { height: auto; }
     #tools Checkbox { margin-top: 1; }
     #tool-info { color: #cbbce1; margin-top: 1; }
     #actions { align-horizontal: center; margin-top: 1; height: 3; }
@@ -569,9 +639,10 @@ class AgentApp(App):
     started: float | None = None
     generation = 0
     settings_revision = 0
+    approval_id: str | None = None
 
     def compose(self) -> ComposeResult:
-        yield Static("", id="title", markup=False, classes="hidden")
+        yield SessionTitle(id="title", classes="hidden")
         with VerticalScroll(id="settings"):
             with Horizontal(id="welcome"):
                 yield Static(pixel_cat(), id="mascot")
@@ -581,7 +652,7 @@ class AgentApp(App):
                     ("provider", "Провайдер", [("AICrew", "aicrew"), ("OpenRouter", "openrouter")]),
                     ("config", "Конфигурация", []),
                     ("model", "Модель ответа", [("nemo-think", "nemo-think")]),
-                    ("analysis", "Модель уточнений", [("nemo-fast", "nemo-fast")]),
+                    ("analysis", "Модель навыков", [("nemo-fast", "nemo-fast")]),
                 ]:
                     with Vertical(id=key + "-field"):
                         yield Label(title, id=key + "-label", name=title)
@@ -616,6 +687,10 @@ class AgentApp(App):
                 )
             yield Static("", id="check-result", classes="hidden", markup=False)
             with Vertical(id="advanced", classes="hidden"):
+                with Vertical(id="available-skills"):
+                    for i, skill in enumerate(CATALOG.values()):
+                        yield SettingSwitch("Авто · " + skill.label, True, id=f"available-{i}")
+                    yield SettingSwitch("Подтверждать запись и запуск", True, id="ask")
                 yield Static(id="tool-info", markup=False)
                 with Vertical(id="tools"):
                     yield SettingSwitch("Показывать содержимое каталогов", id="list_directory")
@@ -625,9 +700,10 @@ class AgentApp(App):
                     yield SettingSwitch(
                         "Исправлять исходники после провала pytest", id="fix_source"
                     )
+                    yield SettingSwitch("Запускать программы · Linux, bwrap", id="run_program")
                     yield SettingSwitch("Выполнять Python без песочницы", id="run_python")
                 for key, title in [
-                    ("timeout", "Таймаут в секундах · 60"),
+                    ("timeout", f"Таймаут в секундах · {DEFAULT_TIMEOUT:g}"),
                     ("trace-file", "Файл трассы JSONL"),
                     ("cache-dir", "Каталог кэша"),
                     ("workspace", "Рабочая папка инструментов"),
@@ -637,7 +713,7 @@ class AgentApp(App):
                     if key == "max-tool-calls":
                         yield Input(id=key, placeholder="Из YAML или 12", type="integer")
                     elif key == "timeout":
-                        yield Input(id=key, placeholder="60")
+                        yield Input(id=key, placeholder=f"{DEFAULT_TIMEOUT:g}")
                     else:
                         examples = {
                             "trace-file": "./trace.jsonl · пусто — не сохранять",
@@ -675,7 +751,7 @@ class AgentApp(App):
 
     def update_options_label(self) -> None:
         advanced = self.query_one("#advanced")
-        count = sum(self.checked(key) for key in TOOL_REGISTRY)
+        count = sum(self.checked(key) for key in TOOL_REGISTRY if self.query("#" + key))
         closed = f"Опции · инструментов {count}" if count else "Опции и инструменты"
         self.query_one("#more", Button).label = "Скрыть опции" if advanced.display else closed
 
@@ -695,6 +771,8 @@ class AgentApp(App):
         await super().on_event(event)
 
     def on_mount(self) -> None:
+        if self.automatic:
+            self.query_one(ConfigSelect).value = "auto"
         self.screen.add_class("keyboard")
         self.set_interval(4.5, self.blink)
         self.status_line = self.query_one("#status", Static)
@@ -740,6 +818,17 @@ class AgentApp(App):
         picker.sync_choices()
         selected = picker.selected
         config = self.choice("config")
+        if (config == "auto") != self._auto_tools:
+            self._auto_tools = config == "auto"
+            for key in access("execute"):
+                if self.query("#" + key):
+                    self.query_one("#" + key, Checkbox).value = self._auto_tools
+            self.query_one("#workspace", Input).placeholder = (
+                "Пусто — новый проект · или путь к существующему"
+                if self._auto_tools
+                else "./src или ~/project/src · пусто — текущая папка"
+            )
+        self.query_one("#available-skills").display = config == "auto"
         location = Path.cwd()
         directory = str(location)
         if location.is_relative_to(Path.home()):
@@ -750,6 +839,7 @@ class AgentApp(App):
             "Тестирование, затем независимое ревью результатов."
             if "review" in selected and "testing" in selected
             else {
+                "auto": "Навыки выбираются по задаче. Запись и запуск с подтверждением.",
                 "clarification": "Скил уточнит недостающие требования.",
                 "prompt_only": "Уточнениями управляет системный промпт.",
                 "bare": "Запрос сразу получит модель ответа.",
@@ -761,9 +851,11 @@ class AgentApp(App):
         )
         summary.append("\nПробел  отметить скил    Esc  закрыть список", style="#90e7e1")
         self.query_one("#summary", Static).update(summary)
-        for name in ("write_file", "run_python", "run_tests", "fix_source"):
+        for name in ("write_file", "run_python", "run_tests", "fix_source", "run_program"):
             switch = self.query_one("#" + name, Checkbox)
-            switch.disabled = "review" in selected and "testing" not in selected
+            switch.disabled = ("review" in selected and "testing" not in selected) or (
+                config == "auto" and name == "run_python"
+            )
             if switch.disabled:
                 switch.value = False
         self.update_options_label()
@@ -773,7 +865,7 @@ class AgentApp(App):
             else "Нужна модель с поддержкой инструментов. Данные файлов могут попасть в модель. "
             "Разрешайте выполнение кода только в изолированной среде."
         )
-        skills = "clarification" in selected or config == "custom"
+        skills = "clarification" in selected or config in ("custom", "auto")
         self.query_one("#path").display = config == "custom"
         self.query_one("#analysis-field").display = skills
         self.query_one("#analysis").display = skills
@@ -792,8 +884,19 @@ class AgentApp(App):
         config = load_config(name, extra_skills=extra)
         provider = self.choice("provider")
         args = [f"--provider={provider}", f"--config={name}"]
+        if name == "auto":
+            args.append("--access=none")
+            if self.checked("ask"):
+                args.append("--ask")
+            args.extend(
+                f"--disable-skill={key}"
+                for i, key in enumerate(CATALOG)
+                if not self.checked(f"available-{i}")
+            )
         args.extend(f"--skill={key}" for key in extra)
-        args.extend(f"--tool={key}" for key in TOOL_REGISTRY if self.checked(key))
+        args.extend(
+            f"--tool={key}" for key in TOOL_REGISTRY if self.query("#" + key) and self.checked(key)
+        )
         if self.field("workspace"):
             args.append("--workspace=" + self.field("workspace"))
         if value := self.field("max-tool-calls"):
@@ -803,7 +906,9 @@ class AgentApp(App):
         for key, flag in [("model", "--model"), ("analysis", "--analysis-model")]:
             value = self.choice(key)
             if key == "analysis" and (
-                not self.query_one("#analysis").display or not config.skills or value == "same"
+                not self.query_one("#analysis").display
+                or (not config.skills and name != "auto")
+                or value == "same"
             ):
                 continue
             if value == "custom":
@@ -897,12 +1002,7 @@ class AgentApp(App):
         self.show_chat(True)
         self.query_one(Composer).reset_input(new_session=True)
         self.query_one("#log", RichLog).clear()
-        title = Text(" AGENT ", style="bold #110a1c on #c29aff")
-        for arg in args:
-            if arg.startswith(("--provider=", "--config=", "--skill=", "--model=")):
-                title.append("   /   ", style="#b481ec on #201331")
-                title.append(arg.split("=", 1)[1], style="#f3edff on #201331")
-        self.query_one("#title", Static).update(title)
+        self.query_one(SessionTitle).configure(args)
         self.ready()
         self.receive(self.process, self.generation)
 
@@ -922,6 +1022,19 @@ class AgentApp(App):
                 frame = json.loads(line)
             except ValueError:
                 log.write(Text(line.decode(errors="replace").strip(), style="salmon1"))
+                continue
+            if isinstance(frame, dict) and "workspace" in frame:
+                self.query_one(SessionTitle).set_workspace(frame["workspace"])
+                log.write(Text("Проект · " + frame["workspace"], style="#b7a5cd"))
+                continue
+            if isinstance(frame, dict) and "progress" in frame:
+                self.phase = frame["progress"]
+                continue
+            if isinstance(frame, dict) and "approval" in frame:
+                self.approval_id = frame["id"]
+                log.write(Text(frame["approval"], style="bold #ffd29e"))
+                self.started = None
+                self.status_line.update("Подтверждение · да / нет · варианты в запросе")
                 continue
             if not isinstance(frame, dict) or not {"reply", "error", "trace"} <= frame.keys():
                 log.write(Text(line.decode(errors="replace").strip(), style="salmon1"))
@@ -993,7 +1106,9 @@ class AgentApp(App):
 
     def tick(self) -> None:
         if self.started is not None:
-            self.status_line.update(thinking_frame(monotonic() - self.started))
+            self.status_line.update(
+                thinking_frame(monotonic() - self.started) + "  " + getattr(self, "phase", "")
+            )
 
     @on(Button.Pressed, "#send")
     async def send_message(self) -> None:
@@ -1003,13 +1118,27 @@ class AgentApp(App):
         if text == "/exit":
             await self.action_settings()
             return
-        if not text or self.started is not None or not proc or proc.returncode is not None:
+        if (
+            (not text and not self.approval_id)
+            or self.started is not None
+            or not proc
+            or proc.returncode is not None
+        ):
             return
         assert proc.stdin
-        proc.stdin.write((json.dumps(text) + "\n").encode())
+        approval = self.approval_id
+        self.approval_id = None
+        proc.stdin.write(
+            (json.dumps({"id": approval, "answer": text} if approval else text) + "\n").encode()
+        )
+        self.phase = ""
         self.started = monotonic()
         self.tick()
         log = self.query_one("#log", RichLog)
+        if approval:
+            composer.reset_input()
+            composer.focus()
+            return
         log.write(Text("\n Вы ", style="bold #0c0911 on #90e7e1"))
         log.write(Text(text, style="#f9f3ff"))
         composer.sent.append(text)
@@ -1021,6 +1150,7 @@ class AgentApp(App):
 
     async def stop_session(self) -> None:
         self.generation += 1
+        self.approval_id = None
         self.started = None
         proc, self.process = self.process, None
         if proc and proc.returncode is None:
@@ -1041,10 +1171,13 @@ class AgentApp(App):
 
 
 def main(argv: list[str] | None = None) -> None:
-    argparse.ArgumentParser(
+    parser = argparse.ArgumentParser(
         description="Полноэкранный диалог с агентом. Ctrl+Q для выхода."
-    ).parse_args(argv)
-    AgentApp().run()
+    )
+    parser.add_argument("--config", choices=("auto", "clarification"), default="auto")
+    app = AgentApp()
+    app.automatic = parser.parse_args(argv).config == "auto"
+    app.run()
 
 
 if __name__ == "__main__":

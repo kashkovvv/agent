@@ -5,6 +5,7 @@ import json
 from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
+from threading import Event as Signal
 from threading import Thread
 from time import monotonic
 from typing import Literal
@@ -17,14 +18,17 @@ from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from agent.agent import Agent
+from agent.catalog import CATALOG
 from agent.cli import _model_error, _safe_event
 from agent.config import build_agent, load_config
 from agent.llm import AICREW_KEY, OPENROUTER_KEY, AICrewLLM, OpenAICompatLLM, _api_settings
 from agent.menu import MODELS
+from agent.programs import available
 from agent.progress import observer
 from agent.runtime import project_root
 from agent.types import LLMClient
 from agent.web import demo
+from agent.workspaces import access, project
 
 DIST = Path(__file__).resolve().parents[2] / "web" / "dist"
 
@@ -33,14 +37,30 @@ class Settings(BaseModel):
     provider: Literal["aicrew", "openrouter", "demo"] = "aicrew"
     model: str = Field(default="nemo-think", min_length=1, max_length=150, pattern=r"^[\w.:/-]+$")
     analysis: str = Field(default="nemo-fast", min_length=1, max_length=150, pattern=r"^[\w.:/-]+$")
-    skills: list[Literal["clarification", "testing", "review"]] = ["clarification"]
+    skills: list[str] = ["clarification"]
+    automatic: bool = False
+    mode: Literal["none", "read", "write", "execute"] = "none"
+    project: str = ""
+    create: bool = True
+    ask: bool = True
     files: bool = False
     execute_tests: bool = False
     example: Literal["clarification", "testing", "review"] = "clarification"
 
 
+class AccessUpdate(BaseModel):
+    mode: Literal["none", "read", "write", "execute"]
+    ask: bool
+
+
 class Message(BaseModel):
     text: str = Field(min_length=1, max_length=50000)
+
+
+class Decision(BaseModel):
+    id: str
+    allow: bool
+    session: bool = False
 
 
 class Cancelled(BaseException):
@@ -55,8 +75,17 @@ def build(settings: Settings, workspace: Path | None) -> Agent:
         analysis = demo.client(settings.example)
     else:
         factory = AICrewLLM if settings.provider == "aicrew" else OpenAICompatLLM
-        main = factory(settings.model, timeout=60)
-        analysis = factory(settings.analysis, timeout=60)
+        main = factory(settings.model, timeout=None)
+        analysis = factory(settings.analysis, timeout=None)
+    if settings.automatic and settings.provider != "demo":
+        config = load_config("auto")
+        config.available = settings.skills
+        config.tools = access(settings.mode)
+        if settings.files:
+            config.tools = access("read")
+        agent = build_agent(config, main, skill_llm_client=analysis, workspace=workspace or ".")
+        agent.ask = settings.ask
+        return agent
     config = load_config("bare", extra_skills=settings.skills)
     if settings.execute_tests and workspace and settings.provider != "demo":
         config.tools = ["list_directory", "read_file", "write_file", "run_tests", "fix_source"]
@@ -79,6 +108,21 @@ class Run:
     cancelled: bool = False
     partial: str = ""
     skill: str = ""
+    id: str = field(default_factory=lambda: uuid4().hex)
+    approval: dict | None = None
+    signal: Signal = field(default_factory=Signal)
+    allowed: bool | str = False
+
+    def approve(self, action: str, target: str) -> bool | str:
+        self.signal.clear()
+        self.allowed = False
+        self.approval = {"id": uuid4().hex, "action": action, "target": target}
+        while not self.cancelled and not self.signal.wait(timeout=0.25):
+            pass
+        self.approval = None
+        if self.cancelled:
+            raise Cancelled
+        return self.allowed
 
     def stage(self, kind: str, name: str, phase: str) -> None:
         if self.cancelled:
@@ -98,6 +142,8 @@ class Run:
     def snapshot(self) -> dict:
         running = self.status == "running"
         return {
+            "id": self.id,
+            "approval": self.approval,
             "text": self.text,
             "status": self.status,
             "reply": self.partial if running else self.reply,
@@ -114,6 +160,7 @@ class Session:
     settings: Settings
     id: str = field(default_factory=lambda: uuid4().hex)
     agent: Agent | None = None
+    folder: Path | None = None
     runs: list[Run] = field(default_factory=list)
 
     @property
@@ -124,6 +171,8 @@ class Session:
         return {
             "id": self.id,
             "settings": self.settings.model_dump(),
+            "grants": sorted(self.agent.permissions.grants) if self.agent else [],
+            "blocked": len(self.agent.permissions.blocked) if self.agent else 0,
             "runs": [r.snapshot() for r in self.runs],
         }
 
@@ -136,6 +185,7 @@ class Session:
             agent = self.agent
             # A failed or cancelled turn must never appear in the model's next request.
             checkpoint = deepcopy(agent._skills_states)
+            memory = deepcopy(agent.memory)
             size = len(agent.history)
             agent.trace.clear()
             try:
@@ -146,11 +196,12 @@ class Session:
                     if event.name == "clarification" and event.data.get("questions"):
                         run.questions = [line.partition(". ")[2] for line in reply.splitlines()]
                 run.reply = reply
-                state = "waiting" if run.questions else "done"
+                state = "waiting" if run.questions else agent.outcome
             finally:
                 if state == "error":
                     del agent.history[size:]
                     agent._skills_states = checkpoint
+                    agent.memory = memory
         except Cancelled:
             state = "cancelled"
         except Exception as exc:  # noqa: BLE001 - Keep backend exceptions private.
@@ -173,11 +224,10 @@ class Session:
         if not self.agent:
             return []
         events = []
-        for e in self.agent.trace:
-            item = _safe_event(
-                e, ["read_file", "list_directory", "write_file", "run_tests", "fix_source"]
-            )
-            if self.settings.execute_tests and e.kind == "tool":
+        for number, e in enumerate(self.agent.trace, 1):
+            item = _safe_event(e, access("execute"))
+            item.update(session_id=self.id, run_id=self.runs[-1].id, sequence=number)
+            if (self.settings.execute_tests or self.settings.mode != "none") and e.kind == "tool":
                 if e.status == "ok" and "path" in e.data:
                     item["data"]["path"] = e.data["path"]
                 if e.name == "run_tests":
@@ -220,11 +270,26 @@ def create_app(workspace: Path | None = None, runtime_root: Path | None = None) 
             raise HTTPException(404, "Сессия недоступна. Начните новую.")
         return sessions[sid]
 
+    @app.post("/api/models/{provider}")
+    def models(provider: Literal["aicrew", "openrouter"]):
+        from agent.llm import provider_models
+
+        try:
+            return provider_models(provider)
+        except Exception:  # noqa: BLE001 - Keep provider credentials and endpoint errors private.
+            raise HTTPException(503, "Каталог недоступен. Сохранены локальные модели.") from None
+
     @app.get("/api/info")
     async def info():
         env = _api_settings()
         return {
             "models": MODELS,
+            "catalog": {
+                key: {"label": v.label, "description": v.description, "version": v.version}
+                for key, v in CATALOG.items()
+            },
+            "languages": available(),
+            "root": str(runtime_root) if runtime_root else None,
             "examples": demo.PROMPTS,
             "runtime": bool(runtime_root),
             "workspace": workspace.name if workspace else None,
@@ -242,6 +307,29 @@ def create_app(workspace: Path | None = None, runtime_root: Path | None = None) 
     async def create(settings: Settings):
         if len(sessions) >= 40:
             raise HTTPException(409, "Удалите одну из 40 сессий, чтобы создать новую.")
+        if settings.automatic and "skills" not in settings.model_fields_set:
+            settings.skills=list(CATALOG)
+        if set(settings.skills) - CATALOG.keys():
+            raise HTTPException(422, "Неизвестный навык.")
+        if (
+            settings.automatic
+            and runtime_root
+            and settings.provider != "demo"
+            and not settings.files
+            and "mode" not in settings.model_fields_set
+            and settings.create
+            and not settings.project
+        ):
+            settings.mode = "execute"
+        if settings.automatic and settings.execute_tests:
+            raise HTTPException(400, "Несовместимые режимы")
+        if settings.mode != "none" and (
+            not settings.automatic
+            or not runtime_root
+            or settings.files
+            or settings.provider == "demo"
+        ):
+            raise HTTPException(400, "Режим недоступен")
         if settings.execute_tests and (
             not runtime_root
             or settings.files
@@ -255,6 +343,12 @@ def create_app(workspace: Path | None = None, runtime_root: Path | None = None) 
             settings.skills = [settings.example]
             settings.model = settings.analysis = "FakeLLM"
         session = Session(settings)
+        if settings.mode != "none" and runtime_root:
+            settings.project = settings.project.strip() or session.id
+            try:
+                session.folder = project(runtime_root, settings.project, create=settings.create)
+            except (OSError, ValueError):
+                raise HTTPException(400, "Проверьте имя проекта и режим создания папки.") from None
         if settings.execute_tests and runtime_root:
             try:
                 (runtime_root / session.id).mkdir(mode=0o700)
@@ -270,28 +364,64 @@ def create_app(workspace: Path | None = None, runtime_root: Path | None = None) 
         del sessions[sid]
         return {"ok": True}
 
+    @app.post("/api/sessions/{sid}/permissions")
+    async def permissions(sid: str, change: AccessUpdate):
+        session = get(sid)
+        if session.busy or not session.folder or not session.settings.automatic:
+            raise HTTPException(409, "Нужна свободная сессия проекта")
+        if session.folder.resolve() != session.folder or not session.folder.is_dir():
+            raise HTTPException(409, "Папка была изменена")
+        if session.agent:
+            session.agent.configure_access(change.mode, change.ask)
+        session.settings.mode, session.settings.ask = change.mode, change.ask
+        return session.snapshot()
+
     @app.post("/api/sessions/{sid}/send")
     async def send(sid: str, message: Message):
         session = get(sid)
         if session.busy or sum(s.busy for s in sessions.values()) >= 2:
             raise HTTPException(409, "Агент занят. Дождитесь окончания текущего хода.")
-        if not message.text.strip() or message.text.strip() == "/readonly":
+        if not message.text.strip() or message.text.strip().split(" ", 1)[0] in {
+            "/readonly",
+            "/permissions",
+        }:
             raise HTTPException(400, "Введите задачу.")
         if len(session.runs) >= 80:
             raise HTTPException(409, "Достигнут лимит ходов. Начните новую сессию.")
+        if session.folder and (
+            not session.folder.is_dir() or session.folder.resolve() != session.folder
+        ):
+            raise HTTPException(409, "Папка проекта была изменена или перемещена.")
+        if session.folder and any(s.busy and s.folder == session.folder for s in sessions.values()):
+            raise HTTPException(409, "Этот проект уже занят.")
+        if session.agent:
+            session.agent.trace.clear()
         run = Run(message.text)
         session.runs.append(run)
         folder = (
             runtime_root / sid if session.settings.execute_tests and runtime_root else workspace
         )
-        Thread(target=session.execute, args=(run, folder), daemon=True).start()
+        Thread(target=session.execute, args=(run, session.folder or folder), daemon=True).start()
         return session.snapshot()
+
+    @app.post("/api/sessions/{sid}/approve")
+    async def approve(sid: str, decision: Decision):
+        session = get(sid)
+        run = session.runs[-1] if session.busy else None
+        if not run or not run.approval or decision.id != run.approval["id"] or run.signal.is_set():
+            raise HTTPException(409, "Запрос уже закрыт.")
+        if decision.session and (not decision.allow or run.approval["action"] == "fix_source"):
+            raise HTTPException(400, "Недопустимая область разрешения")
+        run.allowed = "session" if decision.session else decision.allow
+        run.signal.set()
+        return {"ok": True}
 
     @app.post("/api/sessions/{sid}/stop")
     async def stop(sid: str):
         session = get(sid)
         if session.busy:
             session.runs[-1].cancelled = True
+            session.runs[-1].signal.set()
         return {"ok": True}
 
     @app.get("/api/sessions/{sid}/stream")
@@ -306,6 +436,8 @@ def create_app(workspace: Path | None = None, runtime_root: Path | None = None) 
             previous = ""
             while True:
                 data = run.snapshot()
+                data["grants"] = sorted(session.agent.permissions.grants) if session.agent else []
+                data["blocked"] = len(session.agent.permissions.blocked) if session.agent else 0
                 if data["status"] == "running":
                     data["events"] = session.events()
                 payload = json.dumps({"index": index, "run": data}, ensure_ascii=False)

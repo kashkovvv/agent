@@ -1389,3 +1389,123 @@ th {
     max-width: 48%;
   }
 }
+.picker {
+  position: relative;
+  margin: 16px 0;
+}
+.picker label {
+  margin: 0;
+}
+.pickField {
+  position: relative;
+}
+.pickField svg {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  width: 16px;
+  pointer-events: none;
+  color: var(--lav);
+}
+.options {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 10;
+  max-height: min(185px, 32vh);
+  overflow: auto;
+  background: #231e30;
+  padding: 5px;
+  border: 1px solid #554568;
+  border-radius: 10px;
+  box-shadow: 0 12px 32px #0008;
+}
+.options button {
+  width: 100%;
+  padding: 9px 10px;
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  text-align: left;
+}
+.options .highlight,
+.options button:hover {
+  background: #39304c;
+}
+.options button[aria-selected="true"] {
+  color: var(--lav);
+}
+.dialogBody label,
+.dialogBody p {
+  overflow-wrap: anywhere;
+}
+.location {
+  font-size: 12px;
+  gap: 6px;
+  color: var(--lav);
+  margin: 0 0 10px;
+  overflow-wrap: anywhere;
+}
+.approval {
+  padding: 15px 20px;
+  margin-bottom: 12px;
+  border: 1px solid #69548a;
+  background: #251f32;
+  border-radius: 14px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.approval p {
+  margin: 8px 0;
+  color: var(--sub);
+}
+.tinyCat {
+  width: 28px;
+  height: 26px;
+  object-fit: cover;
+  object-position: 51% 69%;
+  image-rendering: pixelated;
+}
+.samples {
+  flex-wrap: wrap;
+}
+.samples button {
+  padding-inline: 10px;
+}
+.popup {
+  max-height: min(260px, 38vh);
+  overflow: auto;
+}
+.options button {
+  justify-content: flex-start;
+}
+.options {
+  max-height: min(164px, 30vh);
+}
+.picker:last-of-type .options {
+  top: auto;
+  bottom: calc(100% - 19px);
+}
+.tinyCat {
+  object-fit: contain;
+  width: 32px;
+  height: 30px;
+}
+.accessPanel {
+  font-size: 13px;
+  color: var(--sub);
+  padding: 4px 0 8px;
+  overflow-wrap: anywhere;
+}
+.accessPanel summary {
+  cursor: pointer;
+}
+.accessPanel .row,
+.approval .row {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.accessPanel[open] > * {
+  margin-top: 6px;
+}

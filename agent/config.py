@@ -62,6 +62,7 @@ class AgentConfig:
     skills: list[SkillConfig] = field(default_factory=list)
     tools: list[str] = field(default_factory=list)
     max_tool_calls: int = DEFAULT_MAX_TOOL_CALLS
+    available: list[str] | None = None
 
 
 def load_config(path: str | Path, *, extra_skills: Sequence[str] = ()) -> AgentConfig:
@@ -181,7 +182,18 @@ def build_agent(
             raise ConfigError(f"Неизвестный инструмент {name!r} в конфиге {config.name!r}")
         tools.append(tool)
 
+    from agent.catalog import CATALOG
+
+    automatic = config.name == "auto"
+    available = list(CATALOG) if config.available is None else config.available
+    if automatic and config.skills:
+        raise ConfigError(
+            "Для auto используйте каталог доступных навыков вместо обязательных --skill"
+        )
+    if automatic and "run_python" in config.tools:
+        raise ConfigError("В auto используйте run_program вместо доверенного run_python")
     return Agent(
+        catalog={k: CATALOG[k] for k in available} if automatic else None,
         llm_client=llm_client,
         system_prompt=config.system_prompt,
         skills=skills,

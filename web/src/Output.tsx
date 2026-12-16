@@ -1,3 +1,4 @@
+import { Scene } from "./Scene";
 import { useState } from "react";
 import { lazy, Suspense } from "react";
 const Prose = lazy(() => import("./Prose"));
@@ -44,6 +45,7 @@ export const skills = {
 };
 export const names = Object.keys(skills) as Skill[];
 export const states = {
+  partial: "Выполнено частично",
   running: "В работе",
   waiting: "Ждёт ответа",
   done: "Ход завершён",
@@ -159,7 +161,9 @@ function Questions({
 }
 function phase(run: Run) {
   const a = run.active;
+  if (run.approval) return "Ждёт подтверждения";
   if (!a) return "Обработка запроса";
+  if (a.phase === "capacity") return "Ожидает свободного места у модели";
   if (a.name === "run_tests")
     return a.phase === "install"
       ? "Установка зависимостей"
@@ -194,7 +198,15 @@ export function Turn({
         )}
       </div>
       <div className="by">
-        <img src="/mark.svg" />
+        <Scene
+          state={
+            run.approval
+              ? "permission"
+              : run.status === "running" && run.active?.kind === "tool"
+                ? "tool"
+                : run.status
+          }
+        />
         Harness
         {run.status === "running" && (
           <span className="row pending" role="status">
@@ -202,6 +214,7 @@ export function Turn({
             {phase(run)}
           </span>
         )}
+        {run.status === "partial" && <small>Выполнено частично</small>}
         {run.status === "done" && <small>{ms(run.ms)}</small>}
       </div>
       {run.status === "running" && !run.reply && (

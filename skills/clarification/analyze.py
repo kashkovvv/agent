@@ -108,7 +108,9 @@ def analyze(
     confirming: bool = False,
 ) -> Analysis:
     restricted = tuple(
-        t for t in turn.tools if t in {"write_file", "run_python", "run_tests", "fix_source"}
+        t
+        for t in turn.tools
+        if t in {"write_file", "run_python", "run_tests", "fix_source", "run_program"}
     )
     schema = _object(
         {**SCHEMA["properties"], **{"allow_" + t: {"type": "boolean"} for t in restricted}}

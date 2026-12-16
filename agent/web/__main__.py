@@ -4,6 +4,7 @@ from pathlib import Path
 import uvicorn
 
 from agent.web.server import DIST, create_app
+from agent.workspaces import default_root
 
 
 def main() -> None:
@@ -23,7 +24,7 @@ def main() -> None:
     uvicorn.run(
         create_app(
             args.workspace.resolve() if args.workspace else None,
-            args.runtime_root.resolve() if args.runtime_root else None,
+            args.runtime_root.resolve() if args.runtime_root else default_root(),
         ),
         host="127.0.0.1",
         port=args.port,
