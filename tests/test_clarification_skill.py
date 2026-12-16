@@ -112,9 +112,9 @@ def test_partial_delegation_and_budget_become_concrete_assumptions():
     assert reply == CODE + "\n\nДопущения\n- Python\n- Целые числа"
     prompt = llm.calls[-1].messages[0]["content"]
     assert all(text in prompt for text in ("Python", "Целые числа", "CSV"))
-    context = json.loads(llm.calls[-2].messages[1]["content"])
-    assert context["request"] == "Экспорт"
-    assert [m["content"] for m in context["history"]] == [
+    history = json.loads(llm.calls[-2].messages[1]["content"])["history"]
+    assert [m["content"] for m in history] == [
+        "Экспорт",
         "1. Язык?",
         "Решай сам",
         "1. Формат?",
@@ -178,47 +178,3 @@ def test_partial_assumptions_section_keeps_extra_choices_and_repairs_omission():
     assert agent.send("Сортировка") == final.replace(
         "### Допущения\n", "### Допущения\n- Вернуть новый список\n"
     )
-
-
-def test_invalid_fast_analysis_goes_to_primary_model_once():
-    primary = FakeLLM([analysis(), CODE])
-    fast = FakeLLM(["bad JSON"])
-    agent = build_agent("clarification", primary, skill_llm_client=fast)
-
-    assert agent.send("Напиши код") == CODE
-    assert len(fast.calls) == 1
-    assert len(primary.calls) == 2
-    assert primary.calls[0].json_schema == SCHEMA
-    assert primary.calls[1].json_schema is None
-    assert any(event.data.get("decision") == "fallback" for event in agent.trace)
-
-
-def test_language_followup_keeps_topic_after_completed_answer():
-    topic = "Вопрос о равенстве P и NP"
-    question = detail("На Lean нужна формулировка P = NP или определения классов")
-    agent, llm = build([
-        analysis(summary=topic), "Это открытая проблема.",
-        analysis(question), analysis(summary="Сформулировать P = NP на Lean"), CODE,
-    ])
-    agent.send("solve p=np")
-    assert agent.send("На lean напиши код") == "1. " + question["question"]
-    assert agent.send("Формулировка") == CODE
-    for index in (2, 3):
-        context = json.loads(llm.calls[index].messages[1]["content"])
-        assert context["previous_task"] == topic
-        assert context["request"] == "На lean напиши код"
-        assert context["history"][0]["content"] == "solve p=np"
-    assert "P = NP на Lean" in llm.calls[-1].messages[0]["content"]
-
-
-def test_new_topic_replaces_previous_summary():
-    agent, llm = build([
-        analysis(summary="Сортировка"), CODE,
-        analysis(summary="Парсер CSV"), CODE,
-        analysis(summary="Парсер CSV на Go"), CODE,
-    ])
-    agent.send("Отсортируй список")
-    agent.send("Новая задача. Напиши парсер CSV")
-    agent.send("Теперь на Go")
-    assert json.loads(llm.calls[4].messages[1]["content"])["previous_task"] == "Парсер CSV"
-    assert "Сортировка" not in llm.calls[5].messages[0]["content"]

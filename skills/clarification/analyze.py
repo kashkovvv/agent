@@ -4,9 +4,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from openai import OpenAIError
-
-from agent.types import Event, Turn
+from agent.types import Turn
 from skills.clarification.priority import MissingDetail
 
 PROMPT = Path(__file__).with_name("prompts") / "analyze.md"
@@ -73,35 +71,22 @@ def _parse(raw: str) -> Analysis:
 
 
 def analyze(turn: Turn, request: str) -> Analysis:
-    history = turn.history
-    if history and history[0] == {"role": "user", "content": request}:
-        # The opening message is already included as request.
-        history = history[1:]
-    context = {"request": request, "history": history}
-    if turn.state.get("previous_task"):
-        context["previous_task"] = turn.state["previous_task"]
     messages = [
         {"role": "system", "content": PROMPT.read_text(encoding="utf-8")},
         {
             "role": "user",
-            "content": json.dumps(context, ensure_ascii=False),
+            "content": json.dumps(
+                {"request": request, "history": turn.history}, ensure_ascii=False
+            ),
         },
     ]
+    response = turn.llm_client.complete(messages, json_schema=SCHEMA)
     try:
-        response = turn.llm_client.complete(messages, json_schema=SCHEMA)
-    except (OpenAIError, OSError, RuntimeError, ValueError):
-        if turn.fallback_llm_client is None:
-            raise
-    else:
-        try:
-            return _parse(response.text)
-        except ValueError as exc:
-            messages.append({"role": "user", "content": f"Исправь ответ по схеме: {exc}"})
+        return _parse(response.text)
+    except ValueError as exc:
+        messages.append({"role": "user", "content": f"Исправь ответ по схеме: {exc}"})
 
-    retry_client = turn.fallback_llm_client or turn.llm_client
-    if turn.fallback_llm_client is not None:
-        turn.trace.append(Event(kind="skill", name="clarification", data={"decision": "fallback"}))
-    response = retry_client.complete(messages, json_schema=SCHEMA)
+    response = turn.llm_client.complete(messages, json_schema=SCHEMA)
     try:
         return _parse(response.text)
     except ValueError as exc:
