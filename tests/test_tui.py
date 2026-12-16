@@ -434,8 +434,12 @@ def test_multi_skill_picker():
             app.query_one("#run_python", Checkbox).value = True
             await pilot.press("up", "space")
             assert "--skill=review" in app.arguments(check=True)
-            assert app.query_one("#run_python").disabled
-            assert "--tool=run_python" not in app.arguments()
+            assert not app.query_one("#run_python").disabled
+            assert "--tool=run_python" in app.arguments()
+            app.query_one("#list_directory",Checkbox).value=True
+            app.query_one("#max-tool-calls",Input).value="17"
+            assert "--tool=list_directory" in app.arguments(check=True)
+            assert "--max-tool-calls=17" in app.arguments(check=True)
             await pilot.press("up", "enter")
             assert "--config=review" in app.arguments()
             assert not app.query_one("#analysis").display

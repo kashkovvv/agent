@@ -55,8 +55,27 @@ def _format_trace(events: list[Event], elapsed_ms: int, usage: Usage | None) -> 
         parts = [f"[{event.kind}] {event.name}", event.status, f"{event.ms} мс"]
         if event.kind == "llm_client" or event.usage is not None:
             parts.append(_usage_text(event.usage))
-        if event.data:
-            parts.append(json.dumps(event.data, ensure_ascii=False, default=str))
+        for key in (
+            "role",
+            "hook",
+            "decision",
+            "questions",
+            "path",
+            "outcome",
+            "exit_code",
+            "type",
+        ):
+            if key in event.data:
+                value = " ".join(str(event.data[key]).split())[:120]
+                parts.append(f"{key}={value}")
+        if counts := event.data.get("tests"):
+            parts.append(
+                f"тестов {counts['total']}, прошло {counts['passed']}, падений {counts['failed']}, ошибок {counts['errors']}"
+            )
+        if event.data.get("truncated"):
+            parts.append("вывод сокращён")
+        if event.kind == "tool" and event.data.get("error"):
+            parts.append(" ".join(event.data["error"].split())[:150])
         lines.append(" | ".join(parts))
     lines.append(f"Ход: {elapsed_ms} мс | {_usage_text(usage)}")
     return "\n".join(lines)
@@ -65,6 +84,14 @@ def _format_trace(events: list[Event], elapsed_ms: int, usage: Usage | None) -> 
 def _safe_event(event: Event, tools: list[str]) -> dict:
     data = {}
     name = event.name
+    if event.kind == "tool":
+        data.update(
+            {
+                k: event.data[k]
+                for k in ("exit_code", "outcome", "tests", "truncated", "verified", "bytes")
+                if k in event.data
+            }
+        )
     if event.kind == "skill":
         for key, allowed in (
             ("hook", ("before", "after")),
@@ -111,6 +138,7 @@ def _dialogue(
     agent: AgentProtocol, args: argparse.Namespace, config: AgentConfig, trace_file: TextIO | None
 ) -> int:
     turn = 0
+    previous: list[Event] = []
     session: PromptSession[str] | None = None
     if not args.json_stdio and sys.stdin.isatty() and sys.stdout.isatty():
         # Bracketed paste keeps embedded newlines in the editor until Enter.
@@ -124,6 +152,23 @@ def _dialogue(
             while (line := read("… ")) != "/end":
                 lines.append(line)
             text = "\n".join(lines)
+        if text.strip() == "/details":
+            details = (
+                "\n".join(
+                    f"{e.name} · {key}\n{e.data[key]}"
+                    for e in previous
+                    if e.kind == "tool"
+                    for key in ("stdout", "stderr", "error")
+                    if e.data.get(key)
+                )
+                or "Нет вывода инструментов."
+            )
+            details = "".join(c for c in details if c.isprintable() or c in "\n\t")
+            if args.json_stdio:
+                print(json.dumps({"reply": None, "error": None, "trace": details}), flush=True)
+            else:
+                print(details)
+            continue
         if text.strip() == "/exit":
             return 0
         if not text.strip():
@@ -142,9 +187,10 @@ def _dialogue(
         if reply is not None and not args.json_stdio:
             print(f"Агент: {reply}")
 
+        previous = agent.trace[trace_start:]
         trace = ""
         if args.trace or trace_file is not None:
-            events = agent.trace[trace_start:]
+            events = previous
             usage = _total_usage(events)
             if trace_file is not None:
                 record = {
@@ -203,6 +249,7 @@ def main(argv: list[str] | None = None) -> int:
         default=[],
         help="Добавить скил к конфигурации. Можно указать несколько раз.",
     )
+    parser.add_argument("--max-tool-calls", type=int, help="Лимит инструментов за ход")
     parser.add_argument("--config", default="bare", help="Имя варианта или путь к YAML.")
     parser.add_argument("--check-config", action="store_true", help="Проверить конфиг без API.")
     parser.add_argument("--provider", choices=("openrouter", "aicrew"), default="openrouter")
@@ -234,6 +281,10 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         config = load_config(args.config, extra_skills=args.skill)
+        if args.max_tool_calls is not None:
+            if args.max_tool_calls < 1:
+                raise ConfigError("--max-tool-calls должен быть положительным")
+            config.max_tool_calls = args.max_tool_calls
         config.tools = list(dict.fromkeys([*config.tools, *args.tool]))
         if args.analysis_model is not None and (
             not args.analysis_model.strip() or not config.skills

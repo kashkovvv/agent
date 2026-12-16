@@ -598,5 +598,26 @@ def test_multiple_skill_flags_are_additive_and_unique(capsys):
     assert "Скилы: clarification, testing, review" in capsys.readouterr().out
     assert cli.main([
         "--config", "testing", "--skill", "review", "--tool", "run_python", "--check-config",
-    ]) == 1
+    ]) == 0
+    assert cli.main(["--config","review","--tool","run_python","--check-config"]) == 1
     assert "review" in capsys.readouterr().err
+
+
+def test_details_local_only_and_compact_trace(monkeypatch, tmp_path, capsys):
+    request = {
+        "id": "p",
+        "type": "function",
+        "function": {"name": "run_python", "arguments": json.dumps({"code":"raise ValueError('example')"})},
+    }
+    fake = FakeLLM([LLMResponse("", tool_calls=[request]), "Ошибка"])
+    monkeypatch.setattr(cli, "OpenAICompatLLM", lambda **kwargs: fake)
+    answers = iter(["Проверь", "/details", "/exit"])
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    trace = tmp_path / "trace.jsonl"
+    assert cli.main(["--model","fake","--trace","--tool","run_python","--workspace",str(tmp_path),
+                     "--no-cache","--trace-file",str(trace),"--max-tool-calls=1"]) == 0
+    compact,details = capsys.readouterr().out.split("Ход:")
+    assert "exit_code=1" in compact and "Traceback" not in compact
+    assert "ValueError: example" in details and len(fake.calls)==2
+    assert "example" not in trace.read_text()
+    assert json.loads(trace.read_text())["events"][1]["data"]["exit_code"]==1

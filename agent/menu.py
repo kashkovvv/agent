@@ -123,8 +123,10 @@ def _launch_settings() -> tuple[list[str], bool]:
     if selected & {"testing", "review"}:
         if _confirm("Разрешить чтение файлов", default=False):
             args.append("--tool=read_file")
-        if "testing" in selected and "review" not in selected:
-            if _confirm("Разрешить запись и замену файлов", default=False):
+        if _confirm("Разрешить просмотр каталогов", default=False):
+            args.append("--tool=list_directory")
+        if "testing" in selected:
+            if _confirm("Разрешить создание файлов тестов", default=False):
                 args.append("--tool=write_file")
             if _confirm("Разрешить запуск Python без песочницы", default=False):
                 args.append("--tool=run_python")

@@ -112,7 +112,7 @@ def test_menu_checks_config_without_api_or_model(monkeypatch: pytest.MonkeyPatch
 
 
 def test_menu_aicrew_testing_tools(monkeypatch, tmp_path):
-    answers = iter(["2", "1", "5", "да", "нет", "да", str(tmp_path)])
+    answers = iter(["2", "1", "5", "да", "да", "нет", "да", str(tmp_path)])
     monkeypatch.setattr("builtins.input", lambda _: next(answers))
     args, _ = menu._launch_settings()
     assert args == [
@@ -121,6 +121,7 @@ def test_menu_aicrew_testing_tools(monkeypatch, tmp_path):
         "--config",
         "testing",
         "--tool=read_file",
+        "--tool=list_directory",
         "--tool=run_python",
         f"--workspace={tmp_path}",
         "--check-config",
@@ -128,7 +129,7 @@ def test_menu_aicrew_testing_tools(monkeypatch, tmp_path):
 
 
 def test_menu_combines_skills(monkeypatch):
-    answers = iter(["2", "1", "7", "да", "да", "да", "нет"])
+    answers = iter(["2", "1", "7", "да", "да", "да", "нет","нет","нет","нет"])
     monkeypatch.setattr("builtins.input", lambda _: next(answers))
     args, _ = menu._launch_settings()
     assert args == [

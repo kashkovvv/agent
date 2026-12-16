@@ -569,6 +569,7 @@ class AgentApp(App):
             with Vertical(id="advanced", classes="hidden"):
                 yield Static(id="tool-info", markup=False)
                 with Vertical(id="tools"):
+                    yield SettingSwitch("Показывать содержимое каталогов", id="list_directory")
                     yield SettingSwitch("Читать файлы", id="read_file")
                     yield SettingSwitch("Создавать и перезаписывать файлы", id="write_file")
                     yield SettingSwitch("Выполнять Python без песочницы", id="run_python")
@@ -577,9 +578,12 @@ class AgentApp(App):
                     ("trace-file", "Файл трассы JSONL"),
                     ("cache-dir", "Каталог кэша"),
                     ("workspace", "Рабочая папка инструментов"),
+                    ("max-tool-calls", "Лимит инструментов на ход"),
                 ]:
                     yield Label(title, id=key + "-label")
-                    if key == "timeout":
+                    if key == "max-tool-calls":
+                        yield Input(id=key, placeholder="Из YAML или 12", type="integer")
+                    elif key == "timeout":
                         yield Input(id=key, placeholder="60")
                     else:
                         examples = {
@@ -690,7 +694,7 @@ class AgentApp(App):
         summary = Text("\nAgent · Настройка диалога\n", style="bold #c498ff")
         summary.append(directory + "\n", style="#b5a8c9")
         summary.append(
-            "Сначала ревью, затем тесты без запуска кода."
+            "Тестирование, затем независимое ревью результатов."
             if "review" in selected and "testing" in selected
             else {
                 "clarification": "Скил уточнит недостающие требования.",
@@ -706,13 +710,13 @@ class AgentApp(App):
         self.query_one("#summary", Static).update(summary)
         for name in ("write_file", "run_python"):
             switch = self.query_one("#" + name, Checkbox)
-            switch.disabled = "review" in selected
+            switch.disabled = "review" in selected and "testing" not in selected
             if switch.disabled:
                 switch.value = False
         self.update_options_label()
         self.query_one("#tool-info", Static).update(
             "Ревью работает только на чтение. Данные файлов могут попасть в модель."
-            if "review" in selected
+            if "review" in selected and "testing" not in selected
             else "Нужна модель с поддержкой инструментов. Данные файлов могут попасть в модель. "
             "Разрешайте выполнение кода только в изолированной среде."
         )
@@ -739,6 +743,8 @@ class AgentApp(App):
         args.extend(f"--tool={key}" for key in TOOL_REGISTRY if self.checked(key))
         if self.field("workspace"):
             args.append("--workspace=" + self.field("workspace"))
+        if value := self.field("max-tool-calls"):
+            args.append("--max-tool-calls=" + value)
         if check:
             return [*args, "--check-config"]
         for key, flag in [("model", "--model"), ("analysis", "--analysis-model")]:
