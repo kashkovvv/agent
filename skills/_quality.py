@@ -26,12 +26,9 @@ class CodeSkill(Skill):
     def prepare(self, turn: Turn) -> None:
         turn.state["trace_start"] = len(turn.trace)
         turn.notes.append(self.prompt)
-        if self.name == "testing" and "review" in turn.skills:
-            turn.notes.append(
-                "Объедини результаты в одном ответе. Сначала ревью, затем тесты, "
-                "проверяющие найденные проблемы и важные границы. Не повторяй выводы."
-            )
-            return
+        turn.notes.append(
+            "При обычной беседе отвечай по существу без проверок. Ограничения пользователя обязательны, включая запреты записи и запуска."
+        )
         if "read_file" in turn.tools:
             turn.notes.append(
                 "Изучи код из сообщения или прочитай указанные файлы через read_file. "
@@ -48,10 +45,13 @@ class CodeSkill(Skill):
         if self.name == "review" and "testing" in turn.skills:
             return reply
         counts = Counter(
-            (event.name, event.status) for event in turn.trace[start:] if event.kind == "tool"
+            (event.name, "error" if event.data.get("outcome") == "nonzero" else event.status)
+            for event in turn.trace[start:]
+            if event.kind == "tool"
         )
         lines = []
         for name, label in (
+            ("list_directory", "Каталоги"),
             ("read_file", "Чтение"),
             ("write_file", "Запись"),
             ("run_python", "Python"),
@@ -59,10 +59,27 @@ class CodeSkill(Skill):
             ok, errors = counts[name, "ok"], counts[name, "error"]
             if ok or errors:
                 lines.append(f"{label} — успешно {ok}, ошибок {errors}")
-        if not (counts[self.idle_tool, "ok"] or counts[self.idle_tool, "error"]):
+        runs = [
+            e.data
+            for e in turn.trace[start:]
+            if e.kind == "tool" and e.name == "run_python" and "exit_code" in e.data
+        ]
+        for run in runs:
+            lines.append(f"Код выхода {run['exit_code']} ({run['outcome']})")
+            if summary := run.get("tests"):
+                lines.append(
+                    f"Тестов {summary['total']}, прошло {summary['passed']}, падений {summary['failed']}, ошибок {summary['errors']}"
+                )
+            else:
+                lines.append("Итог тестов не подтверждён")
+        if (self.idle_tool == "run_python" and not runs) or not (
+            counts[self.idle_tool, "ok"] or counts[self.idle_tool, "error"]
+        ):
             lines.append(self.idle_message)
-        if self.name == "testing" and "review" in turn.skills and not any(
-            name == "read_file" for name, _ in counts
+        if (
+            self.name == "testing"
+            and "review" in turn.skills
+            and not any(name == "read_file" for name, _ in counts)
         ):
             lines.append("Файлы не читались")
         if counts["limit", "error"]:

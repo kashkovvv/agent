@@ -95,6 +95,7 @@ def _notes(state: Dialogue) -> list[str]:
 
 class ClarificationSkill(Skill):
     name = "clarification"
+    order = -100
 
     def __init__(self, **options) -> None:
         for key, value in options.items():
@@ -117,9 +118,12 @@ class ClarificationSkill(Skill):
             state.attempts = prior.attempts.copy()
             state.resolved = prior.resolved.copy()
             state.count = prior.count
+        # Default to read-only if analysis fails or permissions remain ambiguous.
+        turn.denied_tools.update({"write_file", "run_python"})
         result = analyze(
             turn, state.request, asked=state.asked, confirming=bool(state.confirmation_notes)
         )
+        turn.denied_tools = set(result.denied)
         if result.intent == "chat":
             return Reply(result.summary)
         if result.intent == "new_task":
@@ -161,6 +165,7 @@ class ClarificationSkill(Skill):
         if result.stop_questions or state.count >= self.options.get("max_total", 5):
             notes.append("Не задавай больше вопросов. Обозначь ограничения результата.")
         if any(d.security for d in decisions):
+            turn.denied_tools.update({"write_file", "run_python"})
             notes.append("Нет подтверждения прав. Не выполняй действия, требующие этих прав.")
         if (
             self.options.get("confirm_summary")

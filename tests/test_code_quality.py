@@ -127,3 +127,75 @@ def test_extra_skills_keep_yaml_options(tmp_path):
     config = load_config(path, extra_skills=["review", "testing", "review"])
     assert [s.name for s in config.skills] == ["testing", "review"]
     assert config.skills[0].options == {"framework": "unittest"}
+
+
+def test_joint_review_observes_verified_artifacts_but_cannot_execute(tmp_path):
+    config = load_config("testing", extra_skills=["review", "clarification"])
+    config.tools = ["read_file", "write_file", "run_python"]
+    source = tmp_path / "source.py"
+    source.write_text("answer=5")
+    analyst = FakeLLM(
+        [
+            json.dumps(
+                {
+                    "intent": "task",
+                    "summary": "Проверить",
+                    "stop_questions": False,
+                    "details": [],
+                    "allow_run_python": True,
+                    "allow_write_file": True,
+                }
+            ),
+            "Ошибка теста, ожидалось 5",
+        ]
+    )
+    writer = FakeLLM(
+        [
+            call("read_file", path="source.py"),
+            call("write_file", path="source.py", content="wrong"),
+            call(
+                "write_file",
+                path="test_source.py",
+                content="from source import answer\nassert answer==4",
+            ),
+            call("run_python", code="import test_source"),
+            "Черновик",
+        ]
+    )
+    reply = build_agent(config, writer, skill_llm_client=analyst, workspace=tmp_path).send(
+        "Создай и запусти тест"
+    )
+    assert source.read_text() == "answer=5"
+    assert reply.count("Инструменты за ход") == 1
+    assert "Код выхода 1" in reply and "Ошибка теста" in reply
+    review = analyst.calls[-1]
+    assert review.tools is None and review.json_schema is None
+    data = review.messages[-1]["content"]
+    assert "AssertionError" in data and "answer==4" in data and "answer=5" in data
+
+
+@pytest.mark.parametrize("policy", ["/readonly", "analysis", "malformed"])
+def test_joint_restrictions_fail_closed(tmp_path, policy):
+    config = load_config("testing", extra_skills=["review", "clarification"])
+    config.tools = ["write_file", "run_python"]
+    result = {"intent": "task", "summary": "Проверить", "stop_questions": False, "details": []}
+    if policy == "analysis":
+        result.update(allow_write_file=False, allow_run_python=False)
+    fake = FakeLLM(
+        [json.dumps(result)] * (2 if policy == "malformed" else 1)
+        + [call("write_file", path="x", content="bad")]
+    )
+    agent = build_agent(config, fake, workspace=tmp_path)
+    if policy == "/readonly":
+        agent.send(policy)
+    agent.send("Только чтение")
+    assert fake.calls[-1].tools is None and not list(tmp_path.iterdir())
+
+
+def test_retry_can_replace_own_test_only(tmp_path):
+    config = load_config("testing")
+    config.tools = ["write_file"]
+    writer = FakeLLM([call("write_file", path="t", content=v) for v in ("1", "2")] + ["ok"])
+    agent = build_agent(config, writer, workspace=tmp_path)
+    agent.send("Напиши тест")
+    assert (tmp_path / "t").read_text() == "2"

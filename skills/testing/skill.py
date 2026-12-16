@@ -8,6 +8,7 @@ from skills._quality import CodeSkill
 
 class TestingSkill(CodeSkill):
     name = "testing"
+    protect_existing = True
     option = "framework"
     idle_tool = "run_python"
     idle_message = "Python не запускался"

@@ -69,6 +69,8 @@ class Turn:
     fallback_llm_client: LLMClient | None = None
     tools: tuple[str, ...] = ()
     skills: tuple[str, ...] = ()
+    evidence: list[Message] = field(default_factory=list)
+    denied_tools: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -84,6 +86,12 @@ class Continue:
 
 class Skill:
     name = "base"
+    order = 0
+    protect_existing = False
+
+    def tool_policy(self, skills: tuple[str, ...]) -> frozenset[str] | None:
+        return self.allowed_tools
+
     allowed_tools: frozenset[str] | None = None
 
     def __init__(self, **options) -> None:

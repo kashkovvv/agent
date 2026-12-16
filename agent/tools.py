@@ -162,9 +162,15 @@ class ToolRunner:
         self.definitions = [tool.definition() for tool in self.tools.values()]
 
     def complete(
-        self, llm_client: ToolLLMClient, messages: list[Message], trace: list[Event]
+        self,
+        llm_client: ToolLLMClient,
+        messages: list[Message],
+        trace: list[Event],
+        *,
+        evidence: list[Message] | None = None,
     ) -> str:
         failed: set[str] = set()
+        created: dict[str, str] = {}
         remaining = self.max_calls
         messages = messages.copy()
         while True:
@@ -174,6 +180,8 @@ class ToolRunner:
             response = llm_client.complete(messages.copy(), **options)
             calls = response.tool_calls
             if not calls:
+                if evidence is not None:
+                    evidence.extend(m for m in messages if m["role"] == "tool" or "tool_calls" in m)
                 return response.text
             if remaining == 0:
                 trace.append(
@@ -199,7 +207,7 @@ class ToolRunner:
             messages.append(request)
             for call in calls:
                 if remaining > 0:
-                    result = self._run(call, trace, failed)
+                    result = self._run(call, trace, failed, created)
                     remaining -= 1
                 else:
                     result = TOOL_LIMIT_REPLY
@@ -213,7 +221,9 @@ class ToolRunner:
                     )
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
 
-    def _run(self, call: dict, trace: list[Event], failed: set[str]) -> str:
+    def _run(
+        self, call: dict, trace: list[Event], failed: set[str], created: dict[str, str]
+    ) -> str:
         function = call.get("function")
         name = function.get("name") if isinstance(function, dict) else None
         started = perf_counter()
@@ -244,8 +254,17 @@ class ToolRunner:
                 data["outcome"] = "skipped"
                 raise ValueError("Repeated failed call skipped. Change arguments or stop.")
             if tool.run is write_file:
-                arguments["create_only"] = self.create_only
+                path = arguments["path"]
+                arguments["create_only"] = self.create_only and path not in created
+                if (
+                    self.create_only
+                    and path in created
+                    and read_file(self.workspace, path=path) != created[path]
+                ):
+                    raise ValueError("File changed since creation")
             result = tool.run(self.workspace, **arguments)
+            if tool.run is write_file and self.create_only:
+                created[arguments["path"]] = arguments["content"]
             if isinstance(result, str):
                 data.update(outcome="read", bytes=len(result.encode()))
                 return result

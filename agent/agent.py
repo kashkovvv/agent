@@ -34,17 +34,29 @@ class Agent(AgentProtocol):
         self.history: list[Message] = []
         self.trace: list[Event] = []
         self.system_prompt = system_prompt
-        self.skills = tuple(skills)
+        self.skills = tuple(sorted(skills, key=lambda skill: skill.order))
+        names = tuple(skill.name for skill in self.skills)
         self._skills_states: list[dict] = [{} for _ in self.skills]
         for skill in self.skills:
-            if skill.allowed_tools is not None:
-                forbidden = {tool.name for tool in tools or ()} - skill.allowed_tools
+            allowed = skill.tool_policy(names)
+            if allowed is not None:
+                forbidden = {tool.name for tool in tools or ()} - allowed
                 if forbidden:
                     raise ValueError(
                         f"Скил {skill.name} запрещает инструменты: {', '.join(sorted(forbidden))}"
                     )
-        self._tool_runner = ToolRunner(tools, Path(workspace), max_tool_calls) if tools else None
+        self._tool_runner = (
+            ToolRunner(
+                tools,
+                Path(workspace),
+                max_tool_calls,
+                create_only=any(s.protect_existing for s in self.skills),
+            )
+            if tools
+            else None
+        )
 
+        self._readonly = False
         self._llm_client = TracedLLM(llm_client=llm_client, trace=self.trace)
         self._skill_llm_client = (
             self._llm_client
@@ -53,7 +65,14 @@ class Agent(AgentProtocol):
         )
 
     def send(self, text: str) -> str:
+        if text.strip() == "/readonly":
+            self._readonly = True
+            return "До конца диалога доступны только инструменты чтения."
         self.history.append({"role": "user", "content": text})
+        evidence: list[Message] = []
+        runner = self._tool_runner
+        enabled = tuple(runner.tools) if runner else ()
+        denied = set(enabled) - {"read_file", "list_directory"} if self._readonly else set()
 
         notes: list[str] = []
         skill_turns: list[tuple[Skill, Turn]] = []
@@ -66,7 +85,9 @@ class Agent(AgentProtocol):
                 state=skill_state,
                 trace=self.trace,
                 skills=tuple(active.name for active in self.skills),
-                tools=tuple(self._tool_runner.tools) if self._tool_runner else (),
+                tools=tuple(name for name in enabled if name not in denied),
+                evidence=evidence,
+                denied_tools=set(),
                 fallback_llm_client=self._llm_client
                 if self._skill_llm_client is not self._llm_client
                 else None,
@@ -74,6 +95,7 @@ class Agent(AgentProtocol):
             skill_turns.append((skill, turn))
             decision = self._run_before(skill, turn)
 
+            denied.update(turn.denied_tools)
             if isinstance(decision, Reply):
                 self.history.append({"role": "assistant", "content": decision.text})
                 return decision.text
@@ -83,10 +105,17 @@ class Agent(AgentProtocol):
             {"role": "system", "content": turn_system_prompt},
             *self.history,
         ]
-        if self._tool_runner is None:
+        if denied and runner:
+            safe = [t for t in runner.tools.values() if t.name not in denied]
+            runner = (
+                ToolRunner(safe, runner.workspace, runner.max_calls, create_only=runner.create_only)
+                if safe
+                else None
+            )
+        if runner is None:
             reply = self._llm_client.complete(messages).text
         else:
-            reply = self._tool_runner.complete(self._llm_client, messages, self.trace)
+            reply = runner.complete(self._llm_client, messages, self.trace, evidence=evidence)
 
         for skill, turn in skill_turns:
             reply = self._run_after(skill, turn, reply)
@@ -97,6 +126,7 @@ class Agent(AgentProtocol):
     def _run_before(self, skill: Skill, turn: Turn) -> Reply | Continue:
         notes_before = turn.notes.copy()
         event = Event(kind="skill", name=skill.name, data={"hook": "before"})
+        start_index = len(self.trace)
         started = perf_counter()
         try:
             decision = skill.before(turn)
@@ -118,11 +148,16 @@ class Agent(AgentProtocol):
                 raise
             return Continue()
         finally:
-            event.ms = round((perf_counter() - started) * 1000)
+            event.ms = max(
+                0,
+                round((perf_counter() - started) * 1000)
+                - sum(e.ms for e in self.trace[start_index:]),
+            )
             self.trace.append(event)
 
     def _run_after(self, skill: Skill, turn: Turn, reply: str) -> str:
         event = Event(kind="skill", name=skill.name, data={"hook": "after"})
+        start_index = len(self.trace)
         started = perf_counter()
         try:
             updated_reply = skill.after(turn, reply)
@@ -136,5 +171,9 @@ class Agent(AgentProtocol):
             event.data["type"] = type(exc).__name__
             return reply
         finally:
-            event.ms = round((perf_counter() - started) * 1000)
+            event.ms = max(
+                0,
+                round((perf_counter() - started) * 1000)
+                - sum(e.ms for e in self.trace[start_index:]),
+            )
             self.trace.append(event)

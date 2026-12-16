@@ -143,6 +143,8 @@ def _load_skills(config_data: dict, config_path: Path) -> list[SkillConfig]:
                 f"Настройки скила {name!r} в {config_path} должны быть словарём со строковыми ключами"
             )
 
+        if any(s.name == name for s in skills):
+            raise ConfigError(f"Повторный скил {name}")
         skills.append(SkillConfig(name=name, options=options))
 
     return skills

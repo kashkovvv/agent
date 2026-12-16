@@ -25,6 +25,7 @@ class Analysis:
     details: list[Detail]
     stop_questions: bool
     intent: str
+    denied: tuple[str, ...] = ()
 
 
 def _object(fields: dict) -> dict:
@@ -58,8 +59,16 @@ SCHEMA = _object(
 )
 
 
-def _parse(raw: str, *, confirming: bool) -> Analysis:
+def _parse(raw: str, *, confirming: bool, restricted: tuple[str, ...] = ()) -> Analysis:
     data = json.loads(raw)
+    denied = []
+    if isinstance(data, dict):
+        for name in restricted:
+            granted = data.pop("allow_" + name, None)
+            if type(granted) is not bool:
+                raise ValueError(f"Expected boolean allow_{name}")
+            if not granted:
+                denied.append(name)
     if not isinstance(data, dict) or set(data) != set(SCHEMA["required"]):
         raise ValueError("Invalid analysis fields")
     if not isinstance(data["summary"], str) or not data["summary"].strip():
@@ -88,7 +97,7 @@ def _parse(raw: str, *, confirming: bool) -> Analysis:
         if type(item["security"]) is not bool or item["status"] not in _STATUSES:
             raise ValueError("Invalid security flag or decision status")
         details.append(Detail(**item))
-    return Analysis(data["summary"], details, data["stop_questions"], data["intent"])
+    return Analysis(data["summary"], details, data["stop_questions"], data["intent"], tuple(denied))
 
 
 def analyze(
@@ -98,6 +107,10 @@ def analyze(
     asked: dict[str, str] | None = None,
     confirming: bool = False,
 ) -> Analysis:
+    restricted = tuple(t for t in turn.tools if t in {"write_file", "run_python"})
+    schema = _object(
+        {**SCHEMA["properties"], **{"allow_" + t: {"type": "boolean"} for t in restricted}}
+    )
     history = turn.history
     if history and history[0] == {"role": "user", "content": request}:
         # The opening message is already included as request.
@@ -120,7 +133,7 @@ def analyze(
         },
     ]
     try:
-        response = turn.llm_client.complete(messages, json_schema=SCHEMA)
+        response = turn.llm_client.complete(messages, json_schema=schema)
     except ProviderCapacityError:
         raise
     except (OpenAIError, OSError, RuntimeError, ValueError):
@@ -128,15 +141,15 @@ def analyze(
             raise
     else:
         try:
-            return _parse(response.text, confirming=confirming)
+            return _parse(response.text, confirming=confirming, restricted=restricted)
         except ValueError as exc:
             messages.append({"role": "user", "content": f"Исправь ответ по схеме: {exc}"})
 
     retry_client = turn.fallback_llm_client or turn.llm_client
     if turn.fallback_llm_client is not None:
         turn.trace.append(Event(kind="skill", name="clarification", data={"decision": "fallback"}))
-    response = retry_client.complete(messages, json_schema=SCHEMA)
+    response = retry_client.complete(messages, json_schema=schema)
     try:
-        return _parse(response.text, confirming=confirming)
+        return _parse(response.text, confirming=confirming, restricted=restricted)
     except ValueError as exc:
         raise ValueError(f"Invalid clarification analysis after two attempts: {exc}") from exc
