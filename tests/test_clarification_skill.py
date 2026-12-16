@@ -257,3 +257,36 @@ def test_language_conflict_and_security_questions_remain_visible():
     assert agent.send("Сделай на Python через std::sort") == "1. Как совместить Python и std::sort?"
     assert agent.send("C++") == "1. Кому доступен результат?"
     assert agent.send("А ты как думаешь?") == "1. Кому доступен результат?"
+
+
+def test_small_talk_does_not_consume_questions_or_replace_task():
+    agent, llm = build([analysis(detail("Язык")), analysis(), CODE])
+    assert agent.send("Привет") == "Привет! Чем могу помочь?"
+    assert "хорошо" in agent.send("Как дела")
+    assert "хорошо" in agent.send("Как дела?")
+    assert not llm.calls
+    assert agent.send("Напиши сортировку") == "1. Язык?"
+    assert "хорошо" in agent.send("Как дела?")
+    assert agent.send("C++") == CODE
+    assert json.loads(llm.calls[1].messages[1]["content"])["request"] == "Напиши сортировку"
+
+
+@pytest.mark.parametrize("answer", ["Все", "Всё!"])
+def test_all_listed_operations_survive_rephrased_question(answer):
+    topic = "Какие операции должен поддерживать суффиксный автомат"
+    original = detail(topic + " (построение, проверка подстроки, подсчёт вхождений)")
+    repeated = detail(topic.replace("Какие", "Какие именно"), assumption="Только построение")
+    agent, llm = build([analysis(original), analysis(repeated), CODE])
+    assert "построение" in agent.send("Напиши суффиксный автомат на C++")
+    assert agent.send(answer) == CODE
+    prompt = llm.calls[-1].messages[0]["content"]
+    assert "подсчёт вхождений" in prompt and "Только построение" not in prompt
+    assert "Реализуй их все" in prompt
+
+
+def test_all_preserves_unrelated_and_security_questions():
+    item = detail("Какие операции (поиск, сортировка)")
+    access = detail("Какие именно операции", security=True)
+    agent, _ = build([analysis(item), analysis(detail("Какие именно операции"), detail("Формат"), access)])
+    assert agent.send("Напиши программу").startswith("1. Какие операции")
+    assert agent.send("Все") == "1. Формат?\n2. Какие именно операции?"
