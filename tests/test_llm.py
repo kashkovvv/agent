@@ -339,15 +339,55 @@ def test_aicrew_interrupted_stream_is_not_cached(tmp_path, monkeypatch, raise_du
     sdk.chat.completions.create.return_value.__exit__.assert_called_once()
 
 
-def test_aicrew_rejects_tool_options(monkeypatch: pytest.MonkeyPatch) -> None:
-    sdk = _aicrew_sdk(monkeypatch, [])
-    client = AICrewLLM("think")
-    messages = [{"role": "user", "content": "Привет"}]
-    with pytest.raises(ValueError, match="инструмент"):
-        client.complete(messages, tools=[])
-    with pytest.raises(ValueError, match="инструмент"):
-        client.complete(messages, tool_choice="none")
-    sdk.chat.completions.create.assert_not_called()
+def _tool_chunk(index, call_id, name, args):
+    chunk = _chunk()
+    chunk.choices[0].delta.tool_calls = [
+        SimpleNamespace(
+            index=index, id=call_id, function=SimpleNamespace(name=name, arguments=args)
+        )
+    ]
+    return chunk
+
+
+def test_aicrew_interleaved_calls_roundtrip(monkeypatch, tmp_path):
+    from agent.config import build_agent, load_config
+
+    (tmp_path / "a").write_text("one")
+    (tmp_path / "b").write_text("two")
+    sdk = _aicrew_sdk(
+        monkeypatch,
+        [
+            _tool_chunk(0, "A", "read_", '{"path":"'),
+            _tool_chunk(1, "B", "read_file", '{"path":"b'),
+            _tool_chunk(1, None, None, '"}'),
+            _tool_chunk(0, None, "file", 'a"}'),
+            _chunk(finish="tool_calls"),
+        ],
+    )
+    create = sdk.chat.completions.create
+    final = MagicMock()
+    final.__iter__.return_value = iter([_chunk("Готово", finish="stop")])
+    create.side_effect = [create.return_value, final]
+    config = load_config("review")
+    config.tools = ["read_file"]
+    config.max_tool_calls = 2
+    agent = build_agent(config, AICrewLLM("test"), workspace=tmp_path)
+    assert agent.send("Сравни файлы") == "Готово"
+    first, second = [call.kwargs for call in create.call_args_list]
+    assert first["tools"][0]["function"]["name"] == "read_file"
+    assert "extra_body" not in first and "tool_choice" not in first
+    assert second["tool_choice"] == "none"
+    assert second["messages"][-2:] == [
+        {"role": "tool", "tool_call_id": "A", "content": "one"},
+        {"role": "tool", "tool_call_id": "B", "content": "two"},
+    ]
+
+
+@pytest.mark.parametrize("reason", [None, "length", "content_filter"])
+def test_aicrew_never_returns_truncated_tool_calls(monkeypatch, reason):
+    _aicrew_sdk(monkeypatch, [_tool_chunk(0, "A", "run_python", "{}"), _chunk(finish=reason)])
+    with pytest.raises(IncompleteStreamError):
+        AICrewLLM("test").complete([], tools=[{}])
 
 
 def test_compatible_endpoint_reads_dotenv_and_respects_exported_settings(

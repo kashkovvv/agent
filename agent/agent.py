@@ -58,6 +58,7 @@ class Agent(AgentProtocol):
                 notes=notes,
                 state=skill_state,
                 trace=self.trace,
+                tools=tuple(self._tool_runner.tools) if self._tool_runner else (),
                 fallback_llm_client=self._llm_client
                 if self._skill_llm_client is not self._llm_client
                 else None,

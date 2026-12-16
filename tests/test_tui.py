@@ -180,7 +180,7 @@ def test_plain_controls_have_space_and_centered_start() -> None:
             assert "ВЫКЛ" in app.query_one("#trace", Checkbox).render().plain
             await pilot.click("#more")
             assert app.query_one("#advanced").display
-            assert app.query_one("#timeout").has_focus
+            assert app.query_one("#read_file").has_focus
 
     asyncio.run(run())
 
@@ -319,8 +319,14 @@ def test_offline_tool_check_and_provider_change(tmp_path, monkeypatch) -> None:
             app.query_one("#provider", Select).value = "aicrew"
             await pilot.pause()
             assert not report.display
-            assert not app.checked("run_python")
-            assert not any(arg.startswith("--tool=") for arg in app.arguments())
+            assert app.checked("run_python")
+            assert "--tool=run_python" in app.arguments()
+            for mode in ("testing", "review"):
+                app.query_one("#config", Select).value = mode
+                await pilot.pause()
+                assert not app.query_one("#analysis").display
+                assert f"--config={mode}" in app.arguments()
+                assert not any(arg.startswith("--analysis") for arg in app.arguments())
 
     asyncio.run(run())
 
@@ -334,7 +340,7 @@ def test_advanced_fields_align_with_buttons(width: int) -> None:
             await pilot.pause()
             left = app.query_one("#more").region.x
             right = app.query_one("#check").region.right
-            previous = app.query_one("#tool-info").region
+            previous = app.query_one("#tools").region
             for key in ("timeout", "trace-file", "cache-dir", "workspace"):
                 label = app.query_one(f"#{key}-label").region
                 field = app.query_one(f"#{key}").region

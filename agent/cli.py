@@ -228,8 +228,6 @@ def main(argv: list[str] | None = None) -> int:
     try:
         config = load_config(args.config)
         config.tools = list(dict.fromkeys([*config.tools, *args.tool]))
-        if args.provider == "aicrew" and config.tools:
-            raise ConfigError("AICrew не поддерживает вызов инструментов.")
         if args.analysis_model is not None and (
             not args.analysis_model.strip() or not config.skills
         ):

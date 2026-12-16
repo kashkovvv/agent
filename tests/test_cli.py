@@ -356,12 +356,12 @@ def test_cli_explains_sdk_error_and_sets_timeout(monkeypatch, capsys, error_type
     sdk.chat.completions.create.assert_called_once()
 
 
-def test_aicrew_rejects_tools_before_sdk(tmp_path, monkeypatch, capsys):
+def test_aicrew_checks_tools_without_sdk(tmp_path, monkeypatch, capsys):
     config = _config_file(tmp_path, "tools: [read_file]")
     sdk = Mock(side_effect=AssertionError("SDK should not be initialized"))
     monkeypatch.setattr("agent.llm.OpenAI", sdk)
-    assert cli.main(["--provider", "aicrew", "--config", str(config), "--model", "think"]) == 1
-    assert "AICrew не поддерживает" in capsys.readouterr().err
+    assert cli.main(["--provider", "aicrew", "--config", str(config), "--check-config"]) == 0
+    assert "read_file" in capsys.readouterr().out
     sdk.assert_not_called()
 
 

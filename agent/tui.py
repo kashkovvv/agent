@@ -334,6 +334,8 @@ class AgentApp(App):
                             ("clarification · скил уточнений", "clarification"),
                             ("prompt_only · правила в промпте", "prompt_only"),
                             ("bare · базовый агент", "bare"),
+                            ("Тестирование кода", "testing"),
+                            ("Ревью кода", "review"),
                             ("Свой YAML", "custom"),
                         ],
                     ),
@@ -407,7 +409,7 @@ class AgentApp(App):
         closed = f"Опции · инструментов {count}" if count else "Опции и инструменты"
         self.query_one("#more", Button).label = "Скрыть опции" if advanced.display else closed
         if advanced.display:
-            self.query_one("#read_file" if self.query_one("#tools").display else "#timeout").focus()
+            self.query_one("#read_file").focus()
 
     async def on_event(self, event: events.Event) -> None:
         # Keep keyboard focus intact while the pointer previews another control.
@@ -471,24 +473,17 @@ class AgentApp(App):
                 "clarification": "Скил уточнит недостающие требования.",
                 "prompt_only": "Уточнениями управляет системный промпт.",
                 "bare": "Запрос сразу получит модель ответа.",
+                "testing": "Подготовить тесты и проверить граничные случаи.",
+                "review": "Найти ошибки и предложить исправления.",
                 "custom": "Параметры будут загружены из YAML.",
             }[config],
             style="not bold #e5dcfa",
         )
         summary.append("\nTab  выбор поля    Enter  открыть список", style="#90e7e1")
         self.query_one("#summary", Static).update(summary)
-        router = self.choice("provider") == "openrouter"
-        self.query_one("#tools").display = router
-        if not router:
-            if not self.query_one("#advanced").display:
-                self.query_one("#more", Button).label = "Опции и инструменты"
-            for key in TOOL_REGISTRY:
-                self.query_one("#" + key, Checkbox).value = False
         self.query_one("#tool-info", Static).update(
-            "Дополнительно к YAML. Данные файлов могут попасть в модель. "
+            "Нужна модель с поддержкой инструментов. Данные файлов могут попасть в модель. "
             "Разрешайте выполнение кода только в изолированной среде."
-            if router
-            else "Для инструментов выберите OpenRouter. Клиент AICrew их не поддерживает."
         )
         skills = config in ("clarification", "custom")
         self.query_one("#path").display = config == "custom"
@@ -509,24 +504,23 @@ class AgentApp(App):
         config = load_config(name)
         provider = self.choice("provider")
         args = [f"--provider={provider}", f"--config={name}"]
-        if config.tools and provider == "aicrew":
-            raise ValueError("Для инструментов выберите OpenRouter")
-        if provider == "openrouter":
-            args.extend(f"--tool={key}" for key in TOOL_REGISTRY if self.checked(key))
+        args.extend(f"--tool={key}" for key in TOOL_REGISTRY if self.checked(key))
         if self.field("workspace"):
             args.append("--workspace=" + self.field("workspace"))
         if check:
             return [*args, "--check-config"]
         for key, flag in [("model", "--model"), ("analysis", "--analysis-model")]:
             value = self.choice(key)
-            if key == "analysis" and (not config.skills or value == "same"):
+            if key == "analysis" and (
+                not self.query_one("#analysis").display or not config.skills or value == "same"
+            ):
                 continue
             if value == "custom":
                 value = self.field(key + "-id")
                 if not value:
                     raise ValueError("Введите ID модели")
             args.append(f"{flag}={value}")
-        if config.skills and provider == "openrouter" and self.checked("fast"):
+        if config.skills and self.query_one("#fast").display and self.checked("fast"):
             args.append("--analysis-no-reasoning")
         if self.checked("trace"):
             args.append("--trace")

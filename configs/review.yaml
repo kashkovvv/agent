@@ -1,0 +1,4 @@
+name: review
+system_prompt: ../agent/prompts/code_quality.md
+skills:
+  - name: review

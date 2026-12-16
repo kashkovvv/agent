@@ -61,21 +61,20 @@ def _required(prompt: str) -> str:
         print("Введите значение.")
 
 
-def _pick_config(provider: str) -> tuple[str, AgentConfig]:
+def _pick_config() -> tuple[str, AgentConfig]:
     custom = "Другой YAML-файл"
     while True:
-        name = _choose("Конфиг", ("clarification", "prompt_only", "bare", custom), "clarification")
+        name = _choose(
+            "Конфиг",
+            ("clarification", "prompt_only", "bare", custom, "testing", "review"),
+            "clarification",
+        )
         if name == custom:
             name = _required("Путь к YAML")
         try:
             config = load_config(name)
         except (OSError, ValueError) as exc:
             print(f"Не удалось загрузить конфиг. {exc}")
-            continue
-        if provider == "aicrew" and config.tools:
-            print(
-                "В этом конфиге включены инструменты. Выберите конфиг без инструментов для AICrew."
-            )
             continue
         return name, config
 
@@ -99,9 +98,17 @@ def _launch_settings() -> tuple[list[str], bool]:
     dialog = "Начать диалог"
     action = _choose("Агент", (dialog, "Проверить конфиг без API"), dialog)
     provider = _choose("Провайдер", ("AICrew", "OpenRouter"), "AICrew").lower()
-    name, config = _pick_config(provider)
+    name, config = _pick_config()
     args = ["--provider", provider, "--config", name]
-    if config.tools:
+    if name in ("testing", "review"):
+        if _confirm("Разрешить чтение файлов", default=False):
+            args.append("--tool=read_file")
+        if name == "testing":
+            if _confirm("Разрешить запись и замену файлов", default=False):
+                args.append("--tool=write_file")
+            if _confirm("Разрешить запуск Python без песочницы", default=False):
+                args.append("--tool=run_python")
+    if config.tools or any(arg.startswith("--tool=") for arg in args):
         workspace = input("Рабочая папка инструментов [текущая]: ").strip()
         if workspace:
             args.append(f"--workspace={workspace}")
@@ -109,7 +116,7 @@ def _launch_settings() -> tuple[list[str], bool]:
         return [*args, "--check-config"], False
 
     args += ["--model", _pick_model(provider)]
-    if config.skills:
+    if any(skill.name == "clarification" for skill in config.skills):
         analysis_model = _pick_model(provider, analysis=True)
         if analysis_model:
             args += ["--analysis-model", analysis_model]

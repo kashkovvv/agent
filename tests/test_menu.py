@@ -109,3 +109,19 @@ def test_menu_checks_config_without_api_or_model(monkeypatch: pytest.MonkeyPatch
     assert "Введите номер из списка." in result.stdout
     assert "Вариант: clarification" in result.stdout
     assert "ID модели" not in result.stdout
+
+
+def test_menu_aicrew_testing_tools(monkeypatch, tmp_path):
+    answers = iter(["2", "1", "5", "да", "нет", "да", str(tmp_path)])
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    args, _ = menu._launch_settings()
+    assert args == [
+        "--provider",
+        "aicrew",
+        "--config",
+        "testing",
+        "--tool=read_file",
+        "--tool=run_python",
+        f"--workspace={tmp_path}",
+        "--check-config",
+    ]

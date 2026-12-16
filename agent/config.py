@@ -10,6 +10,7 @@ import yaml
 from agent.agent import Agent
 from agent.tools import DEFAULT_MAX_TOOL_CALLS, TOOL_REGISTRY
 from agent.types import LLMClient, Skill
+from skills.code_quality import ReviewSkill, TestingSkill
 
 CONFIG_DIR = Path(__file__).resolve().parents[1] / "configs"
 
@@ -40,6 +41,8 @@ def _create_clarification_skill(**options) -> Skill:
 
 SKILL_REGISTRY: dict[str, Callable[..., Skill]] = {
     "clarification": _create_clarification_skill,
+    "testing": TestingSkill,
+    "review": ReviewSkill,
 }
 
 

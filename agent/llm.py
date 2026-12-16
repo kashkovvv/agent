@@ -184,6 +184,19 @@ def _structured_response_format(json_schema: dict) -> ResponseFormatJSONSchema:
     }
 
 
+def _completion_options(json_schema: dict | None, tool_options: ToolOptions) -> _CompletionOptions:
+    options: _CompletionOptions = {}
+    if json_schema is not None:
+        options["response_format"] = _structured_response_format(json_schema)
+    tools = tool_options.get("tools")
+    tool_choice = tool_options.get("tool_choice")
+    if tools:
+        options["tools"] = cast(list[ChatCompletionToolParam], tools)
+    if tool_choice is not None:
+        options["tool_choice"] = cast(ChatCompletionToolChoiceOptionParam, tool_choice)
+    return options
+
+
 class OpenAICompatLLM:
     def __init__(
         self,
@@ -211,16 +224,8 @@ class OpenAICompatLLM:
         temperature: float = 0.0,
         **tool_options: Unpack[ToolOptions],
     ) -> LLMResponse:
-        options: _CompletionOptions = {}
-        if json_schema is not None:
-            options["response_format"] = _structured_response_format(json_schema)
-        tools = tool_options.get("tools")
-        tool_choice = tool_options.get("tool_choice")
-        if tools:
-            options["tools"] = cast(list[ChatCompletionToolParam], tools)
-        if tool_choice is not None:
-            options["tool_choice"] = cast(ChatCompletionToolChoiceOptionParam, tool_choice)
-        if self._is_openrouter and (json_schema is not None or tools):
+        options = _completion_options(json_schema, tool_options)
+        if self._is_openrouter and (json_schema is not None or options.get("tools")):
             options["extra_body"] = {"provider": {"require_parameters": True}}
         if self._disable_reasoning:
             options.setdefault("extra_body", {})["reasoning"] = {"enabled": False}
@@ -269,15 +274,11 @@ class AICrewLLM:
         temperature: float = 0.0,
         **tool_options: Unpack[ToolOptions],
     ) -> LLMResponse:
-        if tool_options:
-            raise ValueError("AICrew не поддерживает вызов инструментов")
-        options: _CompletionOptions = {}
-        if json_schema is not None:
-            options["response_format"] = _structured_response_format(json_schema)
-
+        options = _completion_options(json_schema, tool_options)
+        calls: dict[int, dict] = {}
         parts: list[str] = []
         usage = None
-        finished = False
+        finish_reason = None
         try:
             stream = self._sdk_client.chat.completions.create(
                 model=self.model,
@@ -304,9 +305,33 @@ class AICrewLLM:
                     choice = chunk.choices[0]
                     if choice.delta.content:
                         parts.append(choice.delta.content)
+                    for delta in getattr(choice.delta, "tool_calls", None) or []:
+                        call = calls.setdefault(
+                            delta.index,
+                            {
+                                "id": "",
+                                "type": "function",
+                                "function": {"name": "", "arguments": ""},
+                            },
+                        )
+                        if delta.id:
+                            if call["id"] and call["id"] != delta.id:
+                                raise IncompleteStreamError("AICrew изменил ID вызова инструмента")
+                            call["id"] = delta.id
+                        if delta.function:
+                            call["function"]["name"] += delta.function.name or ""
+                            call["function"]["arguments"] += delta.function.arguments or ""
                     if choice.finish_reason is not None:
-                        finished = True
+                        finish_reason = choice.finish_reason
 
-        if not finished:
+        if finish_reason is None:
             raise IncompleteStreamError("Поток AICrew завершился без finish_reason")
-        return LLMResponse(text="".join(parts), usage=usage)
+        if (calls or finish_reason == "tool_calls") and (
+            finish_reason not in ("stop", "tool_calls")
+            or not calls
+            or any(not c["id"] or not c["function"]["name"] for c in calls.values())
+        ):
+            raise IncompleteStreamError("AICrew вернул незавершённый вызов инструмента")
+        return LLMResponse(
+            text="".join(parts), usage=usage, tool_calls=[calls[i] for i in sorted(calls)]
+        )
