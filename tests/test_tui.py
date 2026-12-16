@@ -367,3 +367,46 @@ def test_settings_buttons_do_not_invert_label_after_click() -> None:
                 assert not app.screen.get_style_at(int(x), int(y)).reverse
 
     asyncio.run(run())
+
+
+def test_path_completion_and_navigation(tmp_path, monkeypatch):
+    from agent.tui import PathInput
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / "source files").mkdir()
+    (tmp_path / "source.py").touch()
+    (tmp_path / "a.jsonl").touch()
+    (tmp_path / "ab.jsonl").touch()
+    (tmp_path / "a.txt").touch()
+    (tmp_path / "demo.yaml").touch()
+
+    async def run():
+        app = AgentApp()
+        async with app.run_test(size=(110, 60)) as pilot:
+            await pilot.click("#more")
+            field = app.query_one("#workspace", PathInput)
+            field.focus()
+            await pilot.press("s", "o", "tab")
+            assert field.value == "source files/"
+            assert str(tmp_path / "source files") in str(app.query_one("#workspace-hint").render())
+            await pilot.press("escape")
+            assert not app.query_one("#workspace-hint").display
+            trace = app.query_one("#trace-file", PathInput)
+            trace.focus()
+            await pilot.press("a", "tab")
+            assert trace.matches == ("a.jsonl", "ab.jsonl")
+            await pilot.press("down", "tab")
+            assert trace.value == "ab.jsonl"
+            await pilot.press("tab")
+            assert app.query_one("#cache-dir").has_focus
+            await pilot.press("~", "/", "s", "tab")
+            assert f"--cache-dir={tmp_path / 'source files'}" in app.arguments()
+            app.query_one("#config", Select).value = "custom"
+            await pilot.pause()
+            yaml = app.query_one("#path", PathInput)
+            yaml.focus()
+            await pilot.press("d", "tab")
+            assert yaml.value == "demo.yaml"
+
+    asyncio.run(run())

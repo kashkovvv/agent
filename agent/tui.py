@@ -118,6 +118,117 @@ def _cli_env(*, direct: bool = False) -> dict[str, str]:
     return env
 
 
+class PathInput(Input):
+    """Complete local paths without changing the working directory."""
+
+    matches: tuple[str, ...] = ()
+    selected = 0
+
+    def _choices(self) -> tuple[str, ...]:
+        value = self.value
+        if value in (".", "..", "~"):
+            return (value + os.sep,)
+        folder, prefix = os.path.split(value)
+        parent = Path(folder or ".").expanduser()
+        suffixes = {"path": (".yaml", ".yml"), "trace-file": (".jsonl",)}
+        choices = []
+        for entry in parent.iterdir():
+            if not entry.name.startswith(prefix):
+                continue
+            if entry.name.startswith(".") and not prefix.startswith("."):
+                continue
+            directory = entry.is_dir()
+            if not directory and entry.suffix.lower() not in suffixes.get(self.id or "", ()):
+                continue
+            candidate = value + entry.name[len(prefix) :] + (os.sep if directory else "")
+            if candidate != value:
+                choices.append(candidate)
+        return tuple(sorted(choices, key=str.casefold))
+
+    def _show_hint(self) -> None:
+        if self.parent is None:
+            return
+        hint = self.parent.query_one(f"#{self.id}-hint", Static)
+        text = Text()
+        try:
+            if self.value:
+                text.append(os.path.abspath(Path(self.value).expanduser()), style="#90e7e1")
+            else:
+                text.append(f"Относительно {Path.cwd()} или полный путь. ~ — домашняя папка.")
+        except RuntimeError:
+            text.append("Не удалось определить домашнюю папку.")
+        if self.matches:
+            text.append(
+                f"\n↑ ↓  {self.selected + 1}/{len(self.matches)}   Tab — выбрать   Esc — отменить"
+            )
+            start = max(0, min(self.selected - 1, len(self.matches) - 4))
+            for index, value in enumerate(self.matches[start : start + 4], start):
+                active = index == self.selected
+                text.append("\n")
+                text.append(
+                    ("› " if active else "  ") + value, style="bold #90e7e1" if active else ""
+                )
+        elif self.value:
+            text.append("\nTab — дополнить путь · Esc — перейти дальше")
+        else:
+            text.append("\n./ и Tab — показать содержимое · Tab — следующее поле")
+        hint.update(text)
+        hint.display = True
+        hint.scroll_visible(animate=False)
+
+    def on_focus(self) -> None:
+        self._show_hint()
+
+    def on_blur(self) -> None:
+        self.matches = ()
+        if self.parent is None:
+            return
+        self.parent.query_one(f"#{self.id}-hint").display = False
+
+    def on_input_changed(self) -> None:
+        self.matches = ()
+        if self.has_focus:
+            self._show_hint()
+
+    def on_key(self, event: events.Key) -> None:
+        key = event.key
+        if key == "tab" and self.value and self.cursor_at_end:
+            if not self.matches:
+                try:
+                    self.matches = self._choices()
+                except (OSError, RuntimeError, ValueError):
+                    self.notify("Не удалось открыть папку. Проверьте путь и права доступа.")
+                self.selected = 0
+                if not self.matches:
+                    return
+                if len(self.matches) > 1:
+                    event.stop()
+                    event.prevent_default()
+                    self._show_hint()
+                    return
+        elif key == "escape":
+            if self.matches:
+                self.matches = ()
+                self._show_hint()
+            else:
+                self.screen.focus_next()
+            event.stop()
+            event.prevent_default()
+            return
+        elif not self.matches or key not in ("up", "down", "enter"):
+            return
+
+        event.stop()
+        event.prevent_default()
+        if key in ("up", "down"):
+            self.selected = (self.selected + (1 if key == "down" else -1)) % len(self.matches)
+            self._show_hint()
+        else:
+            self.value = self.matches[self.selected]
+            self.cursor_position = len(self.value)
+            self.matches = ()
+
+
 class SettingSwitch(Checkbox):
     def render(self) -> Content:
         badge = " ВКЛ  " if self.value else " ВЫКЛ "
@@ -249,6 +360,7 @@ class AgentApp(App):
     #fields > Vertical { height: auto; }
     .stack #fields, .stack #switches { grid-size: 1; }
     Label { color: #d4b8ff; text-style: bold; }
+    .path-hint { height: auto; color: #cbbce1; }
     #advanced Label { margin: 1 0 0 0; }
     #fields Label { margin-bottom: 1; }
     #utilities { height: 1; margin-top: 1; grid-size: 2; grid-gutter: 0 4; }
@@ -347,7 +459,10 @@ class AgentApp(App):
                         yield Label(title, id=key + "-label", name=title)
                         yield Select(choices, value=choices[0][1], allow_blank=False, id=key)
                         if key == "config":
-                            yield Input(placeholder="Путь к YAML", id="path", classes="hidden")
+                            yield PathInput(
+                                placeholder="./configs/bare.yaml · Tab", id="path", classes="hidden"
+                            )
+                            yield Static(id="path-hint", classes="hidden path-hint")
                         elif key != "provider":
                             yield Input(placeholder="ID модели", id=key + "-id", classes="hidden")
             with Grid(id="switches"):
@@ -382,7 +497,16 @@ class AgentApp(App):
                     ("workspace", "Рабочая папка инструментов"),
                 ]:
                     yield Label(title, id=key + "-label")
-                    yield Input(id=key, placeholder=title)
+                    if key == "timeout":
+                        yield Input(id=key, placeholder="60")
+                    else:
+                        examples = {
+                            "trace-file": "./trace.jsonl · пусто — не сохранять",
+                            "cache-dir": "./evals/cache · каталог кэша",
+                            "workspace": "./src или ~/project/src · пусто — текущая папка",
+                        }
+                        yield PathInput(id=key, placeholder=examples[key] + " · Tab")
+                        yield Static(id=key + "-hint", classes="hidden path-hint")
             with Horizontal(id="actions"):
                 yield Button(
                     "Начать диалог",
@@ -438,7 +562,14 @@ class AgentApp(App):
         return str(self.query_one("#" + key, Select).value)
 
     def field(self, key: str) -> str:
-        return self.query_one("#" + key, Input).value.strip()
+        widget = self.query_one("#" + key, Input)
+        value = widget.value.strip()
+        if isinstance(widget, PathInput) and value.startswith("~"):
+            try:
+                return str(Path(value).expanduser())
+            except RuntimeError as exc:
+                raise ValueError("Не удалось определить домашнюю папку") from exc
+        return value
 
     def checked(self, key: str) -> bool:
         return self.query_one("#" + key, Checkbox).value
