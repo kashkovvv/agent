@@ -14,6 +14,8 @@ class Dialogue:
     summary: str = ""
     count: int = 0
     asked: dict[str, str] = field(default_factory=dict)
+    attempts: dict[str, int] = field(default_factory=dict)
+    resolved: set[str] = field(default_factory=set)
     assumptions: list[str] = field(default_factory=list)
     confirmation_notes: list[str] = field(default_factory=list)
 
@@ -22,19 +24,24 @@ def _assumption_key(text: str) -> str:
     """Ignore Markdown decoration while retaining operators such as the * in int*."""
     text = re.sub(r"(?<!\w)(\*\*|__|\*|_)(.+?)\1(?!\w)", r"\2", text)
     text = re.sub(r"`([^`]+)`", r"\1", text)
-    return " ".join(text.casefold().split()).rstrip(".")
+    return " ".join(text.casefold().split()).rstrip(".,;:!?")
 
 
 def _key(text: str) -> str:
-    return " ".join(text.casefold().split()).rstrip(" ?!.")
+    return _assumption_key(text).strip()
 
 
 def _decisions(result: Analysis, state: Dialogue) -> list[Detail]:
     """Merge duplicate proposals and keep explicit conflicts eligible for clarification."""
     decisions: dict[str, Detail] = {}
     seen = {_key(q) for q in state.asked.values()}
+    state.resolved.update(_key(d.key) for d in result.details if d.status == "resolved")
     for item in result.details:
         key = _key(item.key)
+        if item.status == "conflict":
+            state.resolved.discard(key)
+        elif key in state.resolved:
+            continue
         repeated = key in state.asked or _key(item.question) in seen
         if repeated and item.status == "open" and not item.security and not result.stop_questions:
             continue
@@ -48,13 +55,17 @@ def _decisions(result: Analysis, state: Dialogue) -> list[Detail]:
     return list(decisions.values())
 
 
-def _candidates(decisions: list[Detail]) -> list[Detail]:
+def _candidates(decisions: list[Detail], state: Dialogue) -> list[Detail]:
     # Separate decisions can still have identical wording. Charge only one question.
     unique: dict[str, Detail] = {}
     for item in decisions:
         if item.status == "delegated":
             continue
         key = _key(item.question)
+        if state.attempts.get(_key(item.key), 0) >= 2 or (
+            item.status == "unanswered" and key in {_key(q) for q in state.asked.values()}
+        ):
+            continue
         previous = unique.get(key)
         if previous is None or (item.security, item.priority) > (
             previous.security,
@@ -76,7 +87,7 @@ def _notes(state: Dialogue) -> list[str]:
     ]
     if state.assumptions:
         notes.append(
-            "Перечисли самостоятельные решения в блоке «Допущения»:\n"
+            "Применяй эти решения, если они согласуются с запросом. Блок «Допущения» добавит скил, не дублируй его:\n"
             + "\n".join(f"- {value}" for value in state.assumptions)
         )
     return notes
@@ -85,14 +96,34 @@ def _notes(state: Dialogue) -> list[str]:
 class ClarificationSkill(Skill):
     name = "clarification"
 
+    def __init__(self, **options) -> None:
+        for key, value in options.items():
+            if key == "confirm_summary" and isinstance(value, bool):
+                continue
+            if (
+                key in {"threshold", "max_questions", "max_total"}
+                and type(value) is int
+                and value >= 0
+            ):
+                continue
+            raise ValueError(f"clarification: некорректная настройка {key}")
+        super().__init__(**options)
+
     def before(self, turn: Turn) -> Reply | Continue:
         state: Dialogue = turn.state.get("dialogue") or Dialogue(turn.user_text)
+        if "dialogue" not in turn.state and "completed" in turn.state:
+            prior: Dialogue = turn.state["completed"]
+            state.asked = prior.asked.copy()
+            state.attempts = prior.attempts.copy()
+            state.resolved = prior.resolved.copy()
+            state.count = prior.count
         result = analyze(
             turn, state.request, asked=state.asked, confirming=bool(state.confirmation_notes)
         )
         if result.intent == "chat":
             return Reply(result.summary)
         if result.intent == "new_task":
+            turn.state.clear()
             state = Dialogue(turn.user_text)
         if result.intent == "confirm":
             turn.notes.extend(state.confirmation_notes)
@@ -103,7 +134,7 @@ class ClarificationSkill(Skill):
         decisions = _decisions(result, state)
         if not result.stop_questions and not state.confirmation_notes:
             questions = select_questions(
-                _candidates(decisions),
+                _candidates(decisions, state),
                 already_asked=state.count,
                 threshold=self.options.get("threshold", 8),
                 max_questions=self.options.get("max_questions", 3),
@@ -113,16 +144,24 @@ class ClarificationSkill(Skill):
                 lines = []
                 for i, question in enumerate(questions, 1):
                     text = " ".join(question.question.split()).rstrip("?") + "?"
-                    state.asked[_key(question.key)] = text
+                    key = _key(question.key)
+                    state.asked[key] = text
+                    state.attempts[key] = state.attempts.get(key, 0) + 1
                     lines.append(f"{i}. {text}")
                 state.count += len(lines)
-                return Reply("\n".join(lines))
+                return Reply("\n".join(lines), {"questions": len(lines)})
 
         assumptions: dict[str, str] = {}
         for detail in decisions:
+            if detail.security:
+                continue
             assumptions.setdefault(_assumption_key(detail.assumption), detail.assumption)
         state.assumptions = list(assumptions.values())
         notes = _notes(state)
+        if result.stop_questions or state.count >= self.options.get("max_total", 5):
+            notes.append("Не задавай больше вопросов. Обозначь ограничения результата.")
+        if any(d.security for d in decisions):
+            notes.append("Нет подтверждения прав. Не выполняй действия, требующие этих прав.")
         if (
             self.options.get("confirm_summary")
             and state.count
@@ -138,6 +177,7 @@ class ClarificationSkill(Skill):
         state: Dialogue | None = turn.state.pop("dialogue", None)
         if state and state.summary:
             turn.state["previous_task"] = state.summary
+            turn.state["completed"] = state
         if not state or not state.assumptions:
             return reply
 

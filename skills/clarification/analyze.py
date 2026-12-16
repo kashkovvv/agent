@@ -37,7 +37,7 @@ def _object(fields: dict) -> dict:
 
 
 _INTENTS = ["task", "new_task", "chat", "confirm"]
-_STATUSES = ["open", "unanswered", "delegated", "conflict"]
+_STATUSES = ["open", "unanswered", "delegated", "conflict", "resolved"]
 _FIELDS = {
     "key": {"type": "string"},
     "status": {"type": "string", "enum": _STATUSES},
@@ -77,6 +77,12 @@ def _parse(raw: str, *, confirming: bool) -> Analysis:
         if not isinstance(item, dict) or set(item) != set(_FIELDS):
             raise ValueError("Invalid detail fields")
         for key in ("key", "description", "question", "assumption"):
+            if (
+                item["status"] == "resolved"
+                and key in {"question", "assumption"}
+                and item[key] == ""
+            ):
+                continue
             if not isinstance(item[key], str) or not item[key].strip():
                 raise ValueError(f"Expected non-empty {key}")
         if type(item["security"]) is not bool or item["status"] not in _STATUSES:
@@ -97,7 +103,7 @@ def analyze(
         # The opening message is already included as request.
         history = history[1:]
     context: dict[str, object] = {"request": request, "history": history}
-    if len(turn.skills) > 1:
+    if len(turn.skills) > 1 or turn.tools:
         context["skills"] = turn.skills
         context["tools"] = turn.tools
     if asked:

@@ -430,3 +430,40 @@ def test_delegation_applies_only_to_selected_decision():
     )
     assert agent.send("Экспорт") == "1. Адрес?\n2. Формат?"
     assert agent.send("Локальная папка, формат подбери") == CODE + "\n\nДопущения\n- CSV"
+
+
+def test_resolved_decision_survives_completion_until_new_task():
+    item = detail("destination")
+    answer = dict(item, status="resolved", question="", assumption="")
+    agent, _ = build(
+        [
+            analysis(item),
+            analysis(answer, item),
+            CODE,
+            analysis(item),
+            CODE,
+            analysis(item, intent="new_task"),
+        ]
+    )
+    assert agent.send("Собери отчёт").endswith("?")
+    assert agent.send("В файл") == CODE
+    assert agent.send("Добавь график") == CODE
+    assert agent.send("Теперь другой отчёт").endswith("?")
+
+
+def test_same_unanswered_question_does_not_loop():
+    item = detail("destination")
+    agent, _ = build([analysis(item), analysis(dict(item, status="unanswered")), CODE])
+    agent.send("Экспорт")
+    assert agent.send("Пропусти").startswith(CODE)
+
+
+def test_unconfirmed_permissions_not_appended_as_assumptions():
+    agent, _ = build([analysis(detail("access", security=True), stop=True), CODE])
+    assert agent.send("Без вопросов") == CODE
+
+
+@pytest.mark.parametrize("options", [{"max_total": False}, {"max_questions": -1}, {"typo": 1}])
+def test_bad_options_rejected(options):
+    with pytest.raises(ValueError):
+        build([], **options)
