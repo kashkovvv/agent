@@ -382,7 +382,8 @@ def test_aicrew_capacity_stops_the_turn_without_another_model_call(
     primary.chat.completions.create.side_effect = capacity_error
     monkeypatch.setattr("agent.llm.OpenAI", Mock(side_effect=[primary, analyzer]))
     monkeypatch.setenv("AICREW_API_KEY", "test-aicrew")
-    monkeypatch.setattr("builtins.input", lambda _: "Привет")
+    replies = iter(["Напиши сортировку", "/exit"])
+    monkeypatch.setattr("builtins.input", lambda _: next(replies))
     trace = tmp_path / "trace.jsonl"
 
     assert (
