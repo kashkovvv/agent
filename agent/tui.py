@@ -103,6 +103,22 @@ def thinking_frame(elapsed: float) -> Text:
     return wave
 
 
+def _cli_env(*, direct: bool = False) -> dict[str, str]:
+    """Use the launcher's package even when the working directory contains another agent."""
+    source = Path(__file__).resolve()
+    if not source.is_file():
+        raise ValueError("Файлы TUI изменились. Вернитесь в ветку интерфейса и перезапустите agent-tui.")
+    env = {
+        k: v for k, v in os.environ.items()
+        if not direct or k.lower() not in PROXY_VARIABLES
+    }
+    paths = [str(source.parent.parent)]
+    if env.get("PYTHONPATH"):
+        paths.append(env["PYTHONPATH"])
+    env["PYTHONPATH"] = os.pathsep.join(paths)
+    return env
+
+
 class PixelSwitch(Checkbox):
     def render(self) -> Content:
         badge = " ВКЛ  " if self.value else " ВЫКЛ "
@@ -504,7 +520,7 @@ class AgentApp(App):
         try:
             args = self.arguments(check=True)
             proc = await asyncio.create_subprocess_exec(
-                sys.executable, "-m", "agent", *args, stdout=-1, stderr=-2
+                sys.executable, "-P", "-m", "agent", *args, env=_cli_env(), stdout=-1, stderr=-2
             )
             result, _ = await proc.communicate()
             self.notify(
@@ -536,14 +552,10 @@ class AgentApp(App):
     async def start_session(self) -> None:
         try:
             args = self.arguments()
-            direct = self.checked("direct")
-            env = {
-                k: v
-                for k, v in os.environ.items()
-                if not direct or k.lower() not in PROXY_VARIABLES
-            }
+            env = _cli_env(direct=self.checked("direct"))
             self.process = await asyncio.create_subprocess_exec(
                 sys.executable,
+                "-P",
                 "-m",
                 "agent",
                 *args,

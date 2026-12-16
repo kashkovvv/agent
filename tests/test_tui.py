@@ -48,6 +48,12 @@ def test_json_dialogue(monkeypatch, capsys) -> None:
 
 
 def test_full_screen_cached_chat(tmp_path: Path, monkeypatch) -> None:
+    # A different checkout in cwd must not replace the CLI paired with this TUI.
+    other = tmp_path / "agent"
+    other.mkdir()
+    (other / "__init__.py").touch()
+    (other / "__main__.py").write_text("raise SystemExit('unknown --json-stdio')")
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("AICREW_API_KEY", "offline-test")
     cache = CachedLLM(FakeLLM(["Готово"]), "nemo-think", tmp_path / "aicrew")
     cli.build_agent(cli.load_config("bare"), llm_client=cache).send("a\nb")
