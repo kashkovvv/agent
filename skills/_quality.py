@@ -26,6 +26,12 @@ class CodeSkill(Skill):
     def prepare(self, turn: Turn) -> None:
         turn.state["trace_start"] = len(turn.trace)
         turn.notes.append(self.prompt)
+        if self.name == "testing" and "review" in turn.skills:
+            turn.notes.append(
+                "Объедини результаты в одном ответе. Сначала ревью, затем тесты, "
+                "проверяющие найденные проблемы и важные границы. Не повторяй выводы."
+            )
+            return
         if "read_file" in turn.tools:
             turn.notes.append(
                 "Изучи код из сообщения или прочитай указанные файлы через read_file. "
@@ -39,6 +45,8 @@ class CodeSkill(Skill):
 
     def after(self, turn: Turn, reply: str) -> str:
         start = turn.state.pop("trace_start", len(turn.trace))
+        if self.name == "review" and "testing" in turn.skills:
+            return reply
         counts = Counter(
             (event.name, event.status) for event in turn.trace[start:] if event.kind == "tool"
         )
@@ -53,6 +61,10 @@ class CodeSkill(Skill):
                 lines.append(f"{label} — успешно {ok}, ошибок {errors}")
         if not (counts[self.idle_tool, "ok"] or counts[self.idle_tool, "error"]):
             lines.append(self.idle_message)
+        if self.name == "testing" and "review" in turn.skills and not any(
+            name == "read_file" for name, _ in counts
+        ):
+            lines.append("Файлы не читались")
         if counts["limit", "error"]:
             lines.append("Достигнут лимит вызовов")
         return "> Инструменты за ход · " + " · ".join(lines) + "\n\n" + reply

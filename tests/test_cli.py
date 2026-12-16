@@ -588,3 +588,15 @@ def test_explicit_multiline_input(monkeypatch) -> None:
     assert cli.main(["--provider=aicrew", "--model=test", "--no-cache"]) == 0
     assert len(fake.calls) == 1
     assert fake.calls[0].messages[-1]["content"] == "def f():\n    pass\n\n# конец"
+
+
+def test_multiple_skill_flags_are_additive_and_unique(capsys):
+    assert cli.main([
+        "--config", "testing", "--skill", "review", "--skill", "testing",
+        "--skill", "clarification", "--check-config",
+    ]) == 0
+    assert "Скилы: clarification, testing, review" in capsys.readouterr().out
+    assert cli.main([
+        "--config", "testing", "--skill", "review", "--tool", "run_python", "--check-config",
+    ]) == 1
+    assert "review" in capsys.readouterr().err

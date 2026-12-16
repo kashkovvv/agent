@@ -418,3 +418,30 @@ def test_path_completion_and_navigation(tmp_path, monkeypatch):
             assert yaml.value == "demo.yaml"
 
     asyncio.run(run())
+
+
+def test_multi_skill_picker():
+    async def run():
+        app = AgentApp()
+        async with app.run_test(size=(110, 50)) as pilot:
+            app.query_one("#config", Select).value = "multi"
+            await pilot.pause()
+            assert app.query_one("#skill-picker").display
+            assert "--config=clarification" in app.arguments()
+            assert "--skill=testing" in app.arguments()
+            app.query_one("#run_python", Checkbox).value = True
+            await pilot.click("#skill-review")
+            assert "--skill=review" in app.arguments(check=True)
+            assert app.query_one("#run_python").disabled
+            assert "--tool=run_python" not in app.arguments()
+            await pilot.click("#skill-clarification")
+            assert "--config=review" in app.arguments()
+            assert not app.query_one("#analysis").display
+            await pilot.click("#skill-review")
+            assert "--config=testing" in app.arguments()
+            assert not app.query_one("#run_python").disabled
+            await pilot.click("#skill-testing")
+            with pytest.raises(ValueError, match="хотя бы один"):
+                app.arguments()
+
+    asyncio.run(run())

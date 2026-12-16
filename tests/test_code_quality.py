@@ -80,3 +80,50 @@ def test_quality_options(mode, option, value):
         config.skills[0].options = options
         with pytest.raises(ValueError, match=mode):
             build_agent(config, FakeLLM([]))
+
+
+def test_combined_skills_ask_first_and_generate_once():
+    config = load_config("testing", extra_skills=["review", "clarification", "testing"])
+    question = {
+        "key": "input",
+        "description": "Ввод",
+        "question": "Что на входе?",
+        "status": "open",
+        "impact": 3,
+        "rework": 2,
+        "answer_cost": 1,
+        "security": False,
+        "assumption": "Числа",
+    }
+    analysis = {"intent": "task", "summary": "Ревью и тесты", "stop_questions": False}
+    analyst = FakeLLM(
+        [json.dumps(dict(analysis, details=[question])), json.dumps(dict(analysis, details=[]))]
+    )
+    writer = FakeLLM(["Ревью и тесты"])
+    agent = build_agent(config, writer, skill_llm_client=analyst)
+    assert agent.send("Проверь код") == "1. Что на входе?"
+    assert not writer.calls
+    assert json.loads(analyst.calls[0].messages[1]["content"])["skills"] == [
+        "clarification",
+        "testing",
+        "review",
+    ]
+    reply = agent.send("Числа")
+    assert len(writer.calls) == 1
+    assert reply.count("Инструменты за ход") == 1
+    assert "Файлы не читались" in reply and "Python не запускался" in reply
+    prompt = writer.calls[0].messages[0]["content"]
+    assert "статическое ревью" in prompt and "запускаемые тесты" in prompt
+    assert [s.name for s in agent.skills] == ["clarification", "testing", "review"]
+
+
+def test_extra_skills_keep_yaml_options(tmp_path):
+    (tmp_path / "prompt.md").write_text("Код")
+    path = tmp_path / "my.yaml"
+    path.write_text(
+        "name: demo\nsystem_prompt: prompt.md\nskills:\n"
+        "  - name: testing\n    options: {framework: unittest}\n"
+    )
+    config = load_config(path, extra_skills=["review", "testing", "review"])
+    assert [s.name for s in config.skills] == ["testing", "review"]
+    assert config.skills[0].options == {"framework": "unittest"}

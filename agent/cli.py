@@ -18,7 +18,7 @@ from openai import (
 )
 from prompt_toolkit import PromptSession
 
-from agent.config import AgentConfig, ConfigError, build_agent, load_config
+from agent.config import SKILL_REGISTRY, AgentConfig, ConfigError, build_agent, load_config
 from agent.llm import (
     AICREW_KEY,
     OPENROUTER_KEY,
@@ -196,6 +196,13 @@ def main(argv: list[str] | None = None) -> int:
         default=[],
         help="Добавить инструмент к YAML на этот запуск. Можно повторять.",
     )
+    parser.add_argument(
+        "--skill",
+        action="append",
+        choices=sorted(SKILL_REGISTRY),
+        default=[],
+        help="Добавить скил к конфигурации. Можно указать несколько раз.",
+    )
     parser.add_argument("--config", default="bare", help="Имя варианта или путь к YAML.")
     parser.add_argument("--check-config", action="store_true", help="Проверить конфиг без API.")
     parser.add_argument("--provider", choices=("openrouter", "aicrew"), default="openrouter")
@@ -226,7 +233,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("для диалога укажи --model")
 
     try:
-        config = load_config(args.config)
+        config = load_config(args.config, extra_skills=args.skill)
         config.tools = list(dict.fromkeys([*config.tools, *args.tool]))
         if args.analysis_model is not None and (
             not args.analysis_model.strip() or not config.skills

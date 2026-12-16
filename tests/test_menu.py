@@ -125,3 +125,18 @@ def test_menu_aicrew_testing_tools(monkeypatch, tmp_path):
         f"--workspace={tmp_path}",
         "--check-config",
     ]
+
+
+def test_menu_combines_skills(monkeypatch):
+    answers = iter(["2", "1", "7", "да", "да", "да", "нет"])
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    args, _ = menu._launch_settings()
+    assert args == [
+        "--provider",
+        "aicrew",
+        "--config",
+        "clarification",
+        "--skill=review",
+        "--skill=testing",
+        "--check-config",
+    ]

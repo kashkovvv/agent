@@ -1,6 +1,6 @@
 """Загрузка конфигурации агента и системного промпта"""
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from importlib import import_module
 from pathlib import Path
@@ -62,7 +62,7 @@ class AgentConfig:
     max_tool_calls: int = DEFAULT_MAX_TOOL_CALLS
 
 
-def load_config(path: str | Path) -> AgentConfig:
+def load_config(path: str | Path, *, extra_skills: Sequence[str] = ()) -> AgentConfig:
     config_path = Path(path)
     if str(path) == config_path.name and not config_path.suffix and not config_path.is_file():
         config_path = CONFIG_DIR / f"{config_path.name}.yaml"
@@ -94,6 +94,12 @@ def load_config(path: str | Path) -> AgentConfig:
         raise ConfigError(f"Поле prompt_additions в {config_path} должно быть списком путей")
 
     skills = _load_skills(config_data, config_path)
+    for name_to_add in dict.fromkeys(extra_skills):
+        if not any(skill.name == name_to_add for skill in skills):
+            skills.append(SkillConfig(name_to_add, {}))
+    if extra_skills:
+        # Clarification can end a turn before any code quality work starts.
+        skills.sort(key=lambda skill: skill.name != "clarification")
     tools = config_data.get("tools", [])
     if not isinstance(tools, list) or not all(isinstance(tool, str) and tool for tool in tools):
         raise ConfigError(f"Поле tools в {config_path} должно быть списком имён инструментов")

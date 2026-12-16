@@ -68,6 +68,7 @@ class Turn:
     trace: list[Event]
     fallback_llm_client: LLMClient | None = None
     tools: tuple[str, ...] = ()
+    skills: tuple[str, ...] = ()
 
 
 @dataclass

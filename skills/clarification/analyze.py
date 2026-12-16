@@ -97,6 +97,9 @@ def analyze(
         # The opening message is already included as request.
         history = history[1:]
     context: dict[str, object] = {"request": request, "history": history}
+    if len(turn.skills) > 1:
+        context["skills"] = turn.skills
+        context["tools"] = turn.tools
     if asked:
         context["asked"] = asked
     if confirming:

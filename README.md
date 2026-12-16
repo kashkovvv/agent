@@ -148,6 +148,22 @@ python -m agent --provider aicrew --config clarification --model think --trace -
 Если AICrew сообщает, что очередь запросов по ключу заполнена, агент завершает
 ход. Переключение модели использовало бы ту же очередь.
 
+## Несколько скилов в одном диалоге
+
+В `agent-tui` или `agent-menu` выберите конфигурацию «Несколько скилов».
+Включите нужные режимы. В CLI флаг `--skill` добавляет скил к выбранному
+конфигу. Повтор флага для того же скила сохраняет его настройки из YAML.
+
+```bash
+python -m agent --config clarification --skill review --skill testing --check-config
+python -m agent --provider aicrew --model nemo-think --config clarification --skill review --skill testing --trace
+```
+
+Сначала агент при необходимости задаёт вопросы. После уточнений основная модель
+готовит один ответ с ревью и тестами. При включённом ревью разрешено только
+чтение файлов. Для запуска Python выберите тестирование без ревью. Чтение
+тоже нужно включать явно, например через `--tool read_file --workspace ./src`.
+
 ## Тестирование и ревью кода
 
 В меню и TUI выберите «Тестирование кода» (`testing`) или «Ревью кода» (`review`).

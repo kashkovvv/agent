@@ -7,6 +7,13 @@ import sys
 
 from agent.config import AgentConfig, load_config
 
+MULTI = "Несколько скилов"
+SKILL_LABELS = {
+    "clarification": "Уточнения",
+    "review": "Ревью кода",
+    "testing": "Тестирование",
+}
+
 MODELS = {
     "aicrew": (
         "nemo-think",
@@ -61,22 +68,33 @@ def _required(prompt: str) -> str:
         print("Введите значение.")
 
 
-def _pick_config() -> tuple[str, AgentConfig]:
+def _pick_config() -> tuple[str, AgentConfig, list[str]]:
     custom = "Другой YAML-файл"
     while True:
         name = _choose(
             "Конфиг",
-            ("clarification", "prompt_only", "bare", custom, "testing", "review"),
+            ("clarification", "prompt_only", "bare", custom, "testing", "review", MULTI),
             "clarification",
         )
-        if name == custom:
+        extra = []
+        if name == MULTI:
+            selected = [
+                key
+                for key, label in SKILL_LABELS.items()
+                if _confirm(label, default=key != "review")
+            ]
+            if not selected:
+                print("Выберите хотя бы один скил.")
+                continue
+            name, *extra = selected
+        elif name == custom:
             name = _required("Путь к YAML")
         try:
-            config = load_config(name)
+            config = load_config(name, extra_skills=extra)
         except (OSError, ValueError) as exc:
             print(f"Не удалось загрузить конфиг. {exc}")
             continue
-        return name, config
+        return name, config, extra
 
 
 def _pick_model(provider: str, *, analysis: bool = False) -> str:
@@ -98,12 +116,14 @@ def _launch_settings() -> tuple[list[str], bool]:
     dialog = "Начать диалог"
     action = _choose("Агент", (dialog, "Проверить конфиг без API"), dialog)
     provider = _choose("Провайдер", ("AICrew", "OpenRouter"), "AICrew").lower()
-    name, config = _pick_config()
+    name, config, extra = _pick_config()
     args = ["--provider", provider, "--config", name]
-    if name in ("testing", "review"):
+    args.extend(f"--skill={key}" for key in extra)
+    selected = {name, *extra}
+    if selected & {"testing", "review"}:
         if _confirm("Разрешить чтение файлов", default=False):
             args.append("--tool=read_file")
-        if name == "testing":
+        if "testing" in selected and "review" not in selected:
             if _confirm("Разрешить запись и замену файлов", default=False):
                 args.append("--tool=write_file")
             if _confirm("Разрешить запуск Python без песочницы", default=False):

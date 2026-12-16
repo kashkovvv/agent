@@ -33,7 +33,7 @@ from textual.widgets import (
 )
 
 from agent.config import load_config
-from agent.menu import MODELS, PROXY_VARIABLES
+from agent.menu import MODELS, MULTI, PROXY_VARIABLES, SKILL_LABELS
 from agent.tools import TOOL_REGISTRY
 
 # Two square pixels per terminal cell, top and bottom respectively.
@@ -353,10 +353,12 @@ class AgentApp(App):
         text-wrap: nowrap; text-overflow: ellipsis;
     }
     #settings { align-horizontal: center; }
-    #fields, #switches, #utilities, #advanced, #actions {
+    #skill-picker, #fields, #switches, #utilities, #advanced, #actions {
         width: 100%; max-width: 84; height: auto;
     }
     #fields, #switches { grid-size: 2; grid-rows: auto; grid-gutter: 1 4; margin-top: 1; }
+    #skill-picker { grid-size: 3; grid-rows: auto; grid-gutter: 1 1; margin-top: 1; }
+    .narrow #skill-picker { grid-size: 1; }
     #fields > Vertical { height: auto; }
     .stack #fields, .stack #switches { grid-size: 1; }
     Label { color: #d4b8ff; text-style: bold; }
@@ -449,6 +451,7 @@ class AgentApp(App):
                             ("bare · базовый агент", "bare"),
                             ("Тестирование кода", "testing"),
                             ("Ревью кода", "review"),
+                            (MULTI, "multi"),
                             ("Свой YAML", "custom"),
                         ],
                     ),
@@ -465,6 +468,9 @@ class AgentApp(App):
                             yield Static(id="path-hint", classes="hidden path-hint")
                         elif key != "provider":
                             yield Input(placeholder="ID модели", id=key + "-id", classes="hidden")
+            with Grid(id="skill-picker", classes="hidden"):
+                for key, label in SKILL_LABELS.items():
+                    yield SettingSwitch(label, key != "review", id=f"skill-{key}")
             with Grid(id="switches"):
                 yield SettingSwitch("Показывать трассу", True, id="trace")
                 yield SettingSwitch("Кэш ответов", True, id="cache")
@@ -595,9 +601,17 @@ class AgentApp(App):
         self.query_one("#direct", Checkbox).value = provider == "aicrew"
         self.visibility()
 
+    def selected_skills(self) -> list[str]:
+        if self.choice("config") == "multi":
+            return [key for key in SKILL_LABELS if self.checked(f"skill-{key}")]
+        return [self.choice("config")]
+
+    @on(Checkbox.Changed, "#skill-picker Checkbox")
     @on(Select.Changed)
     def visibility(self) -> None:
         config = self.choice("config")
+        selected = self.selected_skills()
+        self.query_one("#skill-picker").display = config == "multi"
         location = Path.cwd()
         directory = str(location)
         if location.is_relative_to(Path.home()):
@@ -611,6 +625,7 @@ class AgentApp(App):
                 "bare": "Запрос сразу получит модель ответа.",
                 "testing": "Подготовить тесты и проверить граничные случаи.",
                 "review": "Найти ошибки и предложить исправления.",
+                "multi": "Выберите скилы ниже. Ревью разрешает только чтение.",
                 "custom": "Параметры будут загружены из YAML.",
             }[config],
             style="not bold #e5dcfa",
@@ -619,17 +634,17 @@ class AgentApp(App):
         self.query_one("#summary", Static).update(summary)
         for name in ("write_file", "run_python"):
             switch = self.query_one("#" + name, Checkbox)
-            switch.disabled = config == "review"
+            switch.disabled = "review" in selected
             if switch.disabled:
                 switch.value = False
         self.update_options_label()
         self.query_one("#tool-info", Static).update(
             "Ревью работает только на чтение. Данные файлов могут попасть в модель."
-            if config == "review"
+            if "review" in selected
             else "Нужна модель с поддержкой инструментов. Данные файлов могут попасть в модель. "
             "Разрешайте выполнение кода только в изолированной среде."
         )
-        skills = config in ("clarification", "custom")
+        skills = "clarification" in selected or config == "custom"
         self.query_one("#path").display = config == "custom"
         self.query_one("#analysis-field").display = skills
         self.query_one("#analysis").display = skills
@@ -640,14 +655,18 @@ class AgentApp(App):
             ) == "custom"
 
     def arguments(self, check: bool = False) -> list[str]:
-        name = self.choice("config")
+        selected = self.selected_skills()
+        if not selected:
+            raise ValueError("Выберите хотя бы один скил")
+        name, *extra = selected
         if name == "custom":
             name = self.field("path")
             if not name:
                 raise ValueError("Введите путь к YAML")
-        config = load_config(name)
+        config = load_config(name, extra_skills=extra)
         provider = self.choice("provider")
         args = [f"--provider={provider}", f"--config={name}"]
+        args.extend(f"--skill={key}" for key in extra)
         args.extend(f"--tool={key}" for key in TOOL_REGISTRY if self.checked(key))
         if self.field("workspace"):
             args.append("--workspace=" + self.field("workspace"))
@@ -751,7 +770,7 @@ class AgentApp(App):
         self.query_one("#log", RichLog).clear()
         title = Text(" AGENT ", style="bold #110a1c on #c29aff")
         for arg in args:
-            if arg.startswith(("--provider=", "--config=", "--model=")):
+            if arg.startswith(("--provider=", "--config=", "--skill=", "--model=")):
                 title.append("   /   ", style="#b481ec on #201331")
                 title.append(arg.split("=", 1)[1], style="#f3edff on #201331")
         self.query_one("#title", Static).update(title)
