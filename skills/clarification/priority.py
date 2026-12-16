@@ -2,6 +2,7 @@
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import TypeVar
 
 
 @dataclass(frozen=True)
@@ -27,14 +28,17 @@ class MissingDetail:
         return self.security or self.priority >= threshold
 
 
+D = TypeVar("D", bound=MissingDetail)
+
+
 def select_questions(
-    details: Iterable[MissingDetail],
+    details: Iterable[D],
     *,
     already_asked: int = 0,
     threshold: int = 8,
     max_questions: int = 3,
     max_total: int = 5,
-) -> list[MissingDetail]:
+) -> list[D]:
     """Select from unresolved details, keeping input order for equal priorities."""
     if min(already_asked, max_questions, max_total) < 0:
         raise ValueError("Question counts must be non-negative")

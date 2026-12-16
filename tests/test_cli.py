@@ -435,12 +435,13 @@ def test_aicrew_clarification_uses_schema_then_writes_code(
         "rework": 2,
         "answer_cost": 1,
         "security": False,
-        "delegated": False,
+        "key": "language",
+        "status": "open",
     }
     code = "def sort_records(records):\n    return sorted(records, key=lambda row: row['score'])"
     replies = [
-        json.dumps({"summary": summary, "details": [missing_language], "stop_questions": False}),
-        json.dumps({"summary": summary, "details": [], "stop_questions": False}),
+        json.dumps({"intent": "task", "summary": summary, "details": [missing_language], "stop_questions": False}),
+        json.dumps({"intent": "task", "summary": summary, "details": [], "stop_questions": False}),
         code,
     ]
     streams = []

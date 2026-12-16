@@ -93,7 +93,7 @@ def test_runner_routes_analysis_to_dedicated_aicrew_model(tmp_path, monkeypatch)
     monkeypatch.chdir(tmp_path)
     models = {
         "writer": FakeLLM([CODE]),
-        "reader": FakeLLM(['{"summary":"Развернуть строку","details":[],"stop_questions":false}']),
+        "reader": FakeLLM(['{"intent":"task","summary":"Развернуть строку","details":[],"stop_questions":false}']),
         "judge": FakeLLM([VERDICT]),
     }
     monkeypatch.setattr(run, "AICrewLLM", models.__getitem__)
@@ -132,7 +132,7 @@ def test_runner_keeps_generation_separate_from_analysis_without_reasoning(tmp_pa
         "writer": FakeLLM([CODE]),
         "judge": FakeLLM([VERDICT]),
     }
-    analyst = FakeLLM(['{"summary":"Развернуть строку","details":[],"stop_questions":false}'])
+    analyst = FakeLLM(['{"intent":"task","summary":"Развернуть строку","details":[],"stop_questions":false}'])
 
     def client(name, *, disable_reasoning=False):
         if disable_reasoning:

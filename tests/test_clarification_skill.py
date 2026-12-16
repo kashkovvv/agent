@@ -21,13 +21,16 @@ def detail(topic, **overrides):
         "rework": 2,
         "answer_cost": 1,
         "security": False,
-        "delegated": False,
+        "status": "open",
+        "key": topic,
         **overrides,
     }
 
 
-def analysis(*details, summary="Задача", stop=False):
-    return json.dumps({"summary": summary, "details": details, "stop_questions": stop})
+def analysis(*details, summary="Задача", stop=False, intent="task"):
+    return json.dumps(
+        {"intent": intent, "summary": summary, "details": details, "stop_questions": stop}
+    )
 
 
 def build(responses, **options):
@@ -45,6 +48,11 @@ def build(responses, **options):
         analysis(detail("Тип", impact=True)),
         analysis(detail("Язык", security=1)),
         analysis(detail("Тип", question=" ")),
+        analysis(detail("Тип", status="unknown")),
+        analysis(detail("Тип", key=" ")),
+        analysis(intent="confirm"),
+        analysis(intent="unknown"),
+        analysis(detail("Тип"), intent="chat"),
     ],
 )
 def test_analysis_retries_once(invalid):
@@ -100,8 +108,8 @@ def test_partial_delegation_and_budget_become_concrete_assumptions():
     agent, llm = build(
         [
             analysis(first),
-            analysis(dict(first, delegated=True), second),
-            analysis(dict(first, delegated=True), detail("Числа", assumption="Целые числа")),
+            analysis(dict(first, status="delegated"), second),
+            analysis(dict(first, status="delegated"), detail("Числа", assumption="Целые числа")),
             CODE,
         ],
         max_total=2,
@@ -111,7 +119,8 @@ def test_partial_delegation_and_budget_become_concrete_assumptions():
     reply = agent.send("CSV")
     assert reply == CODE + "\n\nДопущения\n- Python\n- Целые числа"
     prompt = llm.calls[-1].messages[0]["content"]
-    assert all(text in prompt for text in ("Python", "Целые числа", "CSV"))
+    assert all(text in prompt for text in ("Python", "Целые числа"))
+    assert llm.calls[-1].messages[-1] == {"role": "user", "content": "CSV"}
     context = json.loads(llm.calls[-2].messages[1]["content"])
     assert context["request"] == "Экспорт"
     assert [m["content"] for m in context["history"]] == [
@@ -135,6 +144,8 @@ def test_summary_once_and_corrections(confirmation):
     responses = [analysis(detail("Язык")), analysis(summary="Решение на Python")]
     if confirmation != "Да":
         responses.append(analysis(summary="Решение на Java"))
+    else:
+        responses.append(analysis(intent="confirm"))
     agent, llm = build([*responses, CODE], confirm_summary=True)
     assert agent.send("Реши") == "1. Язык?"
     assert agent.send("Python") == "Решение на Python\n\nВсё верно?"
@@ -196,10 +207,15 @@ def test_invalid_fast_analysis_goes_to_primary_model_once():
 def test_language_followup_keeps_topic_after_completed_answer():
     topic = "Вопрос о равенстве P и NP"
     question = detail("На Lean нужна формулировка P = NP или определения классов")
-    agent, llm = build([
-        analysis(summary=topic), "Это открытая проблема.",
-        analysis(question), analysis(summary="Сформулировать P = NP на Lean"), CODE,
-    ])
+    agent, llm = build(
+        [
+            analysis(summary=topic),
+            "Это открытая проблема.",
+            analysis(question),
+            analysis(summary="Сформулировать P = NP на Lean"),
+            CODE,
+        ]
+    )
     agent.send("solve p=np")
     assert agent.send("На lean напиши код") == "1. " + question["question"]
     assert agent.send("Формулировка") == CODE
@@ -212,11 +228,16 @@ def test_language_followup_keeps_topic_after_completed_answer():
 
 
 def test_new_topic_replaces_previous_summary():
-    agent, llm = build([
-        analysis(summary="Сортировка"), CODE,
-        analysis(summary="Парсер CSV"), CODE,
-        analysis(summary="Парсер CSV на Go"), CODE,
-    ])
+    agent, llm = build(
+        [
+            analysis(summary="Сортировка"),
+            CODE,
+            analysis(summary="Парсер CSV"),
+            CODE,
+            analysis(summary="Парсер CSV на Go"),
+            CODE,
+        ]
+    )
     agent.send("Отсортируй список")
     agent.send("Новая задача. Напиши парсер CSV")
     agent.send("Теперь на Go")
@@ -226,7 +247,7 @@ def test_new_topic_replaces_previous_summary():
 
 def test_inline_code_in_assumption_does_not_duplicate_alphabet():
     alphabet = "Алфавит — строчные латинские буквы 'a'..'z'"
-    item = detail("Алфавит", assumption=alphabet, delegated=True)
+    item = detail("Алфавит", assumption=alphabet, status="delegated")
     reply = "### Допущения\n- Алфавит — строчные латинские буквы `'a'..'z'`."
     agent, _ = build([analysis(item), reply])
     assert agent.send("Напиши суффиксный автомат") == reply
@@ -235,27 +256,35 @@ def test_inline_code_in_assumption_does_not_duplicate_alphabet():
 
 def test_equivalent_assumptions_are_added_once_without_merging_distinct_code():
     items = [
-        detail("Тип", assumption=value, delegated=True)
+        detail("Тип", key=value, assumption=value, status="delegated")
         for value in ("Тип — `int`", "Тип — **int**.", "Тип — int*")
     ]
     agent, _ = build([analysis(*items), CODE])
     assert agent.send("Пример") == CODE + "\n\nДопущения\n- Тип — `int`\n- Тип — int*"
 
 
-@pytest.mark.parametrize("api", ["стд сорт", "std::sort"])
-def test_sort_after_greeting_uses_known_language(api):
-    question = detail("На каком языке написать сортировку через std::sort", assumption="Python")
-    agent, llm = build([analysis(question, summary="Сортировка через std::sort"), CODE])
-    assert agent.send("Привет") == "Привет! Чем могу помочь?"
-    assert not llm.calls
-    assert agent.send(f"Напиши сортировку через {api}") == CODE
-    prompt = llm.calls[-1].messages[0]["content"]
-    assert "C++" in prompt and "Python" not in prompt
-    assert not any(e.status == "error" for e in agent.trace)
+@pytest.mark.parametrize(
+    ("task", "summary"),
+    [
+        ("Напиши сортировку через стд сорт", "Сортировка на C++ через std::sort"),
+        ("Добавь маршрут FastAPI", "Добавить маршрут на Python"),
+    ],
+)
+def test_inferred_constraints_reach_generator(task, summary):
+    agent, llm = build([analysis(summary=summary), CODE])
+    assert agent.send(task) == CODE
+    assert summary in llm.calls[-1].messages[0]["content"]
+    assert task in llm.calls[0].messages[1]["content"]
 
 
 def test_repeated_question_after_request_for_opinion_is_skipped():
-    agent, llm = build([analysis(detail("Какой язык")), analysis(detail("КАКОЙ  язык ", assumption="Python")), CODE])
+    agent, llm = build(
+        [
+            analysis(detail("Какой язык")),
+            analysis(detail("КАКОЙ  язык ", assumption="Python", status="delegated")),
+            CODE,
+        ]
+    )
     assert agent.send("Напиши сортировку") == "1. Какой язык?"
     assert agent.send("А ты как думаешь?") == CODE + "\n\nДопущения\n- Python"
     assert "объясни выбор" in llm.calls[-1].messages[0]["content"]
@@ -278,34 +307,47 @@ def test_language_conflict_and_security_questions_remain_visible():
 
 
 def test_small_talk_does_not_consume_questions_or_replace_task():
-    agent, llm = build([analysis(detail("Язык")), analysis(), CODE])
-    assert agent.send("Привет") == "Привет! Чем могу помочь?"
-    assert "хорошо" in agent.send("Как дела")
-    assert "хорошо" in agent.send("Как дела?")
-    assert not llm.calls
+    chat = analysis(intent="chat", summary="Спасибо, всё хорошо!")
+    agent, llm = build([chat, analysis(detail("Язык")), chat, analysis(), CODE], max_total=1)
+    assert agent.send("How is your day?") == "Спасибо, всё хорошо!"
     assert agent.send("Напиши сортировку") == "1. Язык?"
-    assert "хорошо" in agent.send("Как дела?")
+    assert agent.send("Как настроение?") == "Спасибо, всё хорошо!"
     assert agent.send("C++") == CODE
-    assert json.loads(llm.calls[1].messages[1]["content"])["request"] == "Напиши сортировку"
+    context = json.loads(llm.calls[3].messages[1]["content"])
+    assert context["request"] == "Напиши сортировку"
+    assert context["asked"] == {"язык": "Язык?"}
 
 
 @pytest.mark.parametrize("answer", ["Все", "Всё!"])
 def test_all_listed_operations_survive_rephrased_question(answer):
     topic = "Какие операции должен поддерживать суффиксный автомат"
-    original = detail(topic + " (построение, проверка подстроки, подсчёт вхождений)")
-    repeated = detail(topic.replace("Какие", "Какие именно"), assumption="Только построение")
-    agent, llm = build([analysis(original), analysis(repeated), CODE])
+    original = detail(
+        topic + " (построение, проверка подстроки, подсчёт вхождений)", key="operations"
+    )
+    repeated = detail("Что реализовать", key="operations", assumption="Только построение")
+    agent, llm = build(
+        [
+            analysis(original),
+            analysis(repeated, summary="Построение, проверка подстроки, подсчёт вхождений"),
+            CODE,
+        ]
+    )
     assert "построение" in agent.send("Напиши суффиксный автомат на C++")
     assert agent.send(answer) == CODE
     prompt = llm.calls[-1].messages[0]["content"]
     assert "подсчёт вхождений" in prompt and "Только построение" not in prompt
-    assert "Реализуй их все" in prompt
+    assert answer == llm.calls[-1].messages[-1]["content"]
 
 
 def test_all_preserves_unrelated_and_security_questions():
-    item = detail("Какие операции (поиск, сортировка)")
+    item = detail("Какие операции (поиск, сортировка)", key="ops")
     access = detail("Какие именно операции", security=True)
-    agent, _ = build([analysis(item), analysis(detail("Какие именно операции"), detail("Формат"), access)])
+    agent, _ = build(
+        [
+            analysis(item),
+            analysis(detail("Какие именно операции", key="ops"), detail("Формат"), access),
+        ]
+    )
     assert agent.send("Напиши программу").startswith("1. Какие операции")
     assert agent.send("Все") == "1. Формат?\n2. Какие именно операции?"
 
@@ -319,6 +361,72 @@ def test_security_question_only_once_per_turn():
 
 def test_all_does_not_confirm_mutually_exclusive_options():
     choice = detail("Какие форматы нужны (ровно один из CSV, JSON, XML)")
-    agent, _ = build([analysis(choice), analysis(detail("Какие форматы нужны"))])
+    agent, _ = build(
+        [
+            analysis(choice),
+            analysis(detail("Какие форматы нужны", key=choice["key"], status="conflict")),
+        ]
+    )
     agent.send("Сделай экспорт")
     assert agent.send("Все") == "1. Какие форматы нужны?"
+
+
+def test_switch_tasks_mid_round_resets_budget_and_question_keys():
+    target = detail("Назначение", key="target")
+    agent, llm = build(
+        [
+            analysis(target),
+            analysis(target, intent="new_task", summary="Сменить проект"),
+            analysis(summary="Новый проект"),
+            CODE,
+        ],
+        max_total=1,
+    )
+    assert agent.send("Начни первый проект") == "1. Назначение?"
+    assert agent.send("Отмени, нужен новый проект") == "1. Назначение?"
+    assert agent.send("Учебный") == CODE
+    assert (
+        json.loads(llm.calls[2].messages[1]["content"])["request"] == "Отмени, нужен новый проект"
+    )
+
+
+def test_partial_answer_preserves_only_missing_decision():
+    agent, llm = build(
+        [
+            analysis(detail("Куда отправлять", key="target"), detail("Когда", key="time")),
+            analysis(
+                detail("В какое время", key="time", status="unanswered"),
+                detail("Какой адрес", key="target"),
+            ),
+            analysis(summary="Отправить в архив в полдень"),
+            CODE,
+        ]
+    )
+    assert agent.send("Запланируй отправку") == "1. Куда отправлять?\n2. Когда?"
+    assert agent.send("В архив") == "1. В какое время?"
+    assert agent.send("В полдень") == CODE
+    assert "архив" in llm.calls[-1].messages[0]["content"]
+
+
+def test_duplicate_wording_with_distinct_keys_costs_one_question():
+    agent, _ = build(
+        [
+            analysis(
+                detail("Адрес", key="destination"), detail("Адрес", key="target"), detail("Когда")
+            )
+        ],
+        max_questions=2,
+    )
+    assert agent.send("Отправка") == "1. Адрес?\n2. Когда?"
+
+
+def test_delegation_applies_only_to_selected_decision():
+    agent, _ = build(
+        [
+            analysis(detail("Адрес"), detail("Формат")),
+            analysis(detail("Формат", status="delegated", assumption="CSV")),
+            CODE,
+        ]
+    )
+    assert agent.send("Экспорт") == "1. Адрес?\n2. Формат?"
+    assert agent.send("Локальная папка, формат подбери") == CODE + "\n\nДопущения\n- CSV"

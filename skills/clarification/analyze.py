@@ -15,7 +15,8 @@ PROMPT = Path(__file__).with_name("prompts") / "analyze.md"
 @dataclass(frozen=True)
 class Detail(MissingDetail):
     assumption: str = ""
-    delegated: bool = False
+    key: str = ""
+    status: str = "open"
 
 
 @dataclass
@@ -23,6 +24,7 @@ class Analysis:
     summary: str
     details: list[Detail]
     stop_questions: bool
+    intent: str
 
 
 def _object(fields: dict) -> dict:
@@ -34,16 +36,21 @@ def _object(fields: dict) -> dict:
     }
 
 
+_INTENTS = ["task", "new_task", "chat", "confirm"]
+_STATUSES = ["open", "unanswered", "delegated", "conflict"]
 _FIELDS = {
+    "key": {"type": "string"},
+    "status": {"type": "string", "enum": _STATUSES},
     **{key: {"type": "string"} for key in ("description", "question", "assumption")},
     **{
         key: {"type": "integer", "minimum": 0, "maximum": 3}
         for key in ("impact", "rework", "answer_cost")
     },
-    **{key: {"type": "boolean"} for key in ("security", "delegated")},
+    "security": {"type": "boolean"},
 }
 SCHEMA = _object(
     {
+        "intent": {"type": "string", "enum": _INTENTS},
         "summary": {"type": "string"},
         "details": {"type": "array", "items": _object(_FIELDS)},
         "stop_questions": {"type": "boolean"},
@@ -51,7 +58,7 @@ SCHEMA = _object(
 )
 
 
-def _parse(raw: str) -> Analysis:
+def _parse(raw: str, *, confirming: bool) -> Analysis:
     data = json.loads(raw)
     if not isinstance(data, dict) or set(data) != set(SCHEMA["required"]):
         raise ValueError("Invalid analysis fields")
@@ -59,25 +66,41 @@ def _parse(raw: str) -> Analysis:
         raise ValueError("Expected a non-empty task summary")
     if type(data["stop_questions"]) is not bool or not isinstance(data["details"], list):
         raise ValueError("Invalid question policy or details list")
+    if data["intent"] == "confirm" and not confirming:
+        raise ValueError("No confirmation requested")
+    if data["intent"] not in _INTENTS:
+        raise ValueError("Invalid intent")
+    if data["intent"] in ("chat", "confirm") and data["details"]:
+        raise ValueError("Unexpected decisions outside a task")
     details = []
     for item in data["details"]:
         if not isinstance(item, dict) or set(item) != set(_FIELDS):
             raise ValueError("Invalid detail fields")
-        for key in ("description", "question", "assumption"):
+        for key in ("key", "description", "question", "assumption"):
             if not isinstance(item[key], str) or not item[key].strip():
                 raise ValueError(f"Expected non-empty {key}")
-        if any(type(item[key]) is not bool for key in ("security", "delegated")):
-            raise ValueError("Expected boolean detail flags")
+        if type(item["security"]) is not bool or item["status"] not in _STATUSES:
+            raise ValueError("Invalid security flag or decision status")
         details.append(Detail(**item))
-    return Analysis(data["summary"], details, data["stop_questions"])
+    return Analysis(data["summary"], details, data["stop_questions"], data["intent"])
 
 
-def analyze(turn: Turn, request: str) -> Analysis:
+def analyze(
+    turn: Turn,
+    request: str,
+    *,
+    asked: dict[str, str] | None = None,
+    confirming: bool = False,
+) -> Analysis:
     history = turn.history
     if history and history[0] == {"role": "user", "content": request}:
         # The opening message is already included as request.
         history = history[1:]
-    context = {"request": request, "history": history}
+    context: dict[str, object] = {"request": request, "history": history}
+    if asked:
+        context["asked"] = asked
+    if confirming:
+        context["confirming"] = True
     if turn.state.get("previous_task"):
         context["previous_task"] = turn.state["previous_task"]
     messages = [
@@ -96,7 +119,7 @@ def analyze(turn: Turn, request: str) -> Analysis:
             raise
     else:
         try:
-            return _parse(response.text)
+            return _parse(response.text, confirming=confirming)
         except ValueError as exc:
             messages.append({"role": "user", "content": f"Исправь ответ по схеме: {exc}"})
 
@@ -105,6 +128,6 @@ def analyze(turn: Turn, request: str) -> Analysis:
         turn.trace.append(Event(kind="skill", name="clarification", data={"decision": "fallback"}))
     response = retry_client.complete(messages, json_schema=SCHEMA)
     try:
-        return _parse(response.text)
+        return _parse(response.text, confirming=confirming)
     except ValueError as exc:
         raise ValueError(f"Invalid clarification analysis after two attempts: {exc}") from exc
