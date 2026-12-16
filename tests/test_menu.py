@@ -68,6 +68,7 @@ def test_menu_passes_advanced_openrouter_settings(tmp_path: Path, monkeypatch):
             "да",
             "2.5",
             str(trace),
+            "15",
             str(cache_dir),
         ]
     )
@@ -91,6 +92,7 @@ def test_menu_passes_advanced_openrouter_settings(tmp_path: Path, monkeypatch):
         "--analysis-no-reasoning",
         "--timeout=2.5",
         f"--trace-file={trace}",
+        "--max-tool-calls=15",
         f"--cache-dir={cache_dir}",
     ]
     assert launch.call_args.kwargs["env"] is None

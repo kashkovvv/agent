@@ -1,5 +1,6 @@
 """Полноэкранный запуск агента и диалог в терминале."""
 
+import argparse
 import asyncio
 import json
 import os
@@ -964,7 +965,10 @@ class AgentApp(App):
         await self.start_session()
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
+    argparse.ArgumentParser(
+        description="Полноэкранный диалог с агентом. Ctrl+Q для выхода."
+    ).parse_args(argv)
     AgentApp().run()
 
 

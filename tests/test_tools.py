@@ -110,13 +110,15 @@ def test_tool_limit_counts_individual_calls_and_stops_execution(tmp_path) -> Non
         max_tool_calls=1,
     )
 
-    assert agent.send("Создай файлы") == TOOL_LIMIT_REPLY
+    answer = agent.send("Создай файлы")
+    assert answer.startswith(TOOL_LIMIT_REPLY)
+    assert "write_file first.txt" in answer and "не выполнены" in answer
     assert sorted(path.name for path in tmp_path.iterdir()) == ["first.txt"]
     assert [request.tool_choice for request in llm.calls] == [None, "none"]
     assert llm.calls[1].tools == llm.calls[0].tools
     assert [m["tool_call_id"] for m in llm.calls[1].messages[-2:]] == ["1", "2"]
     assert llm.calls[1].messages[-1]["content"] == TOOL_LIMIT_REPLY
-    assert agent.history[-1]["content"] == TOOL_LIMIT_REPLY
+    assert agent.history[-1]["content"] == answer
 
 
 @pytest.mark.parametrize(

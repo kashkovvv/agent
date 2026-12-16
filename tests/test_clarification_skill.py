@@ -467,3 +467,10 @@ def test_unconfirmed_permissions_not_appended_as_assumptions():
 def test_bad_options_rejected(options):
     with pytest.raises(ValueError):
         build([], **options)
+
+
+def test_assumptions_ignore_label_separator_and_terminal_punctuation():
+    item = detail("Тип", status="delegated", assumption="Тип — int")
+    reply = "## Допущения\n- **Тип**: `int`;"
+    agent, _ = build([analysis(item), reply])
+    assert agent.send("Сделай") == reply

@@ -161,6 +161,10 @@ def _launch_settings() -> tuple[list[str], bool]:
             value = input(f"{prompt}: ").strip()
             if value:
                 args.append(f"{flag}={value}")
+        if config.tools or any(arg.startswith("--tool=") for arg in args):
+            limit = input("Лимит инструментов за ход [из конфига]: ").strip()
+            if limit:
+                args.append("--max-tool-calls=" + limit)
         if cache:
             cache_dir = input("Каталог кэша [по умолчанию]: ").strip()
             if cache_dir:

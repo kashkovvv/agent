@@ -13,6 +13,8 @@ from agent.types import LLMClient, Skill
 from skills.review import ReviewSkill
 from skills.testing import TestingSkill
 
+SKILL_ALIASES = {"code_review": "review"}
+
 CONFIG_DIR = Path(__file__).resolve().parents[1] / "configs"
 
 
@@ -64,6 +66,8 @@ class AgentConfig:
 
 def load_config(path: str | Path, *, extra_skills: Sequence[str] = ()) -> AgentConfig:
     config_path = Path(path)
+    if str(path) in SKILL_ALIASES and not config_path.exists():
+        config_path = CONFIG_DIR / f"{SKILL_ALIASES[str(path)]}.yaml"
     if str(path) == config_path.name and not config_path.suffix and not config_path.is_file():
         config_path = CONFIG_DIR / f"{config_path.name}.yaml"
     config_text = config_path.read_text(encoding="utf-8")
@@ -95,6 +99,7 @@ def load_config(path: str | Path, *, extra_skills: Sequence[str] = ()) -> AgentC
 
     skills = _load_skills(config_data, config_path)
     for name_to_add in dict.fromkeys(extra_skills):
+        name_to_add = SKILL_ALIASES.get(name_to_add, name_to_add)
         if not any(skill.name == name_to_add for skill in skills):
             skills.append(SkillConfig(name_to_add, {}))
     if extra_skills:
@@ -143,6 +148,7 @@ def _load_skills(config_data: dict, config_path: Path) -> list[SkillConfig]:
                 f"Настройки скила {name!r} в {config_path} должны быть словарём со строковыми ключами"
             )
 
+        name = SKILL_ALIASES.get(name, name)
         if any(s.name == name for s in skills):
             raise ConfigError(f"Повторный скил {name}")
         skills.append(SkillConfig(name=name, options=options))

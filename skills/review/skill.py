@@ -10,6 +10,7 @@ from skills._quality import CodeSkill
 class ReviewSkill(CodeSkill):
     name = "review"
     option = "focus"
+    after_failure = "\n\nНезависимое ревью не завершено."
     allowed_tools = frozenset({"read_file", "list_directory"})
     idle_tool = "read_file"
     idle_message = "Файлы не читались"

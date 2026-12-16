@@ -88,6 +88,7 @@ class Skill:
     name = "base"
     order = 0
     protect_existing = False
+    after_failure = ""
 
     def tool_policy(self, skills: tuple[str, ...]) -> frozenset[str] | None:
         return self.allowed_tools

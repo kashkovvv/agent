@@ -42,8 +42,6 @@ class CodeSkill(Skill):
 
     def after(self, turn: Turn, reply: str) -> str:
         start = turn.state.pop("trace_start", len(turn.trace))
-        if self.name == "review" and "testing" in turn.skills:
-            return reply
         counts = Counter(
             (event.name, "error" if event.data.get("outcome") == "nonzero" else event.status)
             for event in turn.trace[start:]
@@ -82,6 +80,8 @@ class CodeSkill(Skill):
             and not any(name == "read_file" for name, _ in counts)
         ):
             lines.append("Файлы не читались")
+        if not counts["write_file", "ok"] and self.name == "testing":
+            lines.append("Запись через write_file не подтверждена")
         if counts["limit", "error"]:
             lines.append("Достигнут лимит вызовов")
         return "> Инструменты за ход · " + " · ".join(lines) + "\n\n" + reply

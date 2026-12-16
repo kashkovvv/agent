@@ -17,6 +17,7 @@ class Dialogue:
     attempts: dict[str, int] = field(default_factory=dict)
     resolved: set[str] = field(default_factory=set)
     assumptions: list[str] = field(default_factory=list)
+    protected: bool = False
     confirmation_notes: list[str] = field(default_factory=list)
 
 
@@ -24,6 +25,7 @@ def _assumption_key(text: str) -> str:
     """Ignore Markdown decoration while retaining operators such as the * in int*."""
     text = re.sub(r"(?<!\w)(\*\*|__|\*|_)(.+?)\1(?!\w)", r"\2", text)
     text = re.sub(r"`([^`]+)`", r"\1", text)
+    text = re.sub(r"\s+(?:—|–|-)\s+|:\s+", " — ", text)
     return " ".join(text.casefold().split()).rstrip(".,;:!?")
 
 
@@ -130,6 +132,8 @@ class ClarificationSkill(Skill):
             turn.state.clear()
             state = Dialogue(turn.user_text)
         if result.intent == "confirm":
+            if state.protected:
+                turn.denied_tools.update({"write_file", "run_python"})
             turn.notes.extend(state.confirmation_notes)
             return Continue()
 
@@ -164,12 +168,14 @@ class ClarificationSkill(Skill):
         notes = _notes(state)
         if result.stop_questions or state.count >= self.options.get("max_total", 5):
             notes.append("Не задавай больше вопросов. Обозначь ограничения результата.")
-        if any(d.security for d in decisions):
+        state.protected = any(d.security for d in decisions)
+        if state.protected:
             turn.denied_tools.update({"write_file", "run_python"})
             notes.append("Нет подтверждения прав. Не выполняй действия, требующие этих прав.")
         if (
             self.options.get("confirm_summary")
             and state.count
+            and state.count < self.options.get("max_total", 5)
             and not state.confirmation_notes
             and not result.stop_questions
         ):

@@ -173,7 +173,7 @@ class Agent(AgentProtocol):
             event.status = "error"
             event.data["error"] = str(exc)
             event.data["type"] = type(exc).__name__
-            return reply
+            return reply + skill.after_failure
         finally:
             event.ms = max(
                 0,

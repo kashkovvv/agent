@@ -18,7 +18,14 @@ from openai import (
 )
 from prompt_toolkit import PromptSession
 
-from agent.config import SKILL_REGISTRY, AgentConfig, ConfigError, build_agent, load_config
+from agent.config import (
+    SKILL_ALIASES,
+    SKILL_REGISTRY,
+    AgentConfig,
+    ConfigError,
+    build_agent,
+    load_config,
+)
 from agent.llm import (
     AICREW_KEY,
     OPENROUTER_KEY,
@@ -245,7 +252,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--skill",
         action="append",
-        choices=sorted(SKILL_REGISTRY),
+        choices=sorted([*SKILL_REGISTRY, *SKILL_ALIASES]),
         default=[],
         help="Добавить скил к конфигурации. Можно указать несколько раз.",
     )

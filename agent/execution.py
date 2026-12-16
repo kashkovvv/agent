@@ -58,8 +58,26 @@ def execute(workspace: Path, code: str, timeout: float) -> dict:
         raise TypeError("code must be a string")
     env = {k: os.environ[k] for k in ("SystemRoot",) if k in os.environ}
     env["PYTHONDONTWRITEBYTECODE"] = "1"
+    command = [sys.executable, "-X", "utf8", "-s", "-u", "-c"]
+    if sys.platform == "linux":
+        # Set limits in the child, avoiding preexec_fn in threaded applications.
+        command.extend(
+            [
+                """import sys, resource
+for kind, cap in ((resource.RLIMIT_AS, 1024**3), (resource.RLIMIT_FSIZE, 16*1024**2),
+                  (resource.RLIMIT_CPU, 10), (resource.RLIMIT_CORE, 0)):
+    current, maximum = resource.getrlimit(kind)
+    limit = min(value for value in (current, maximum, cap) if value != resource.RLIM_INFINITY)
+    resource.setrlimit(kind, (limit, limit))
+exec(compile(sys.argv.pop(1), '<string>', 'exec'))
+""",
+                code,
+            ]
+        )
+    else:
+        command.append(code)
     proc = subprocess.Popen(
-        [sys.executable, "-X", "utf8", "-s", "-u", "-c", code],
+        command,
         cwd=workspace,
         env=env,
         start_new_session=os.name == "posix",
