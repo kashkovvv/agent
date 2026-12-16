@@ -133,12 +133,12 @@ def test_copy_individual_code_blocks(monkeypatch) -> None:
 def test_pixel_switch_and_wait_indicator() -> None:
     from time import monotonic
 
-    from agent.tui import PixelSwitch
+    from agent.tui import SettingSwitch
 
     async def run() -> None:
         app = AgentApp()
         async with app.run_test() as pilot:
-            switch = app.query_one("#trace", PixelSwitch)
+            switch = app.query_one("#trace", SettingSwitch)
             assert "ВКЛ" in switch.render().plain
             await pilot.click("#trace")
             assert "ВЫКЛ" in switch.render().plain
@@ -152,24 +152,24 @@ def test_pixel_switch_and_wait_indicator() -> None:
     asyncio.run(run())
 
 
-def test_pixel_controls_have_space_and_centered_start() -> None:
+def test_plain_controls_have_space_and_centered_start() -> None:
     async def run() -> None:
         app = AgentApp()
         async with app.run_test(size=(184, 45)) as pilot:
             await pilot.pause()
             start = app.query_one("#start").region
-            assert start.height == 6 and abs(start.center[0] - 92) <= 1
+            assert start.height == 3 and abs(start.center[0] - 92) <= 1
             assert app.query_one("#check").region.bottom < start.y
             assert app.query_one("#trace").region.bottom < app.query_one("#direct").region.y
             for key in ("provider", "config", "model", "analysis"):
                 label = app.query_one(f"#{key}-label").region
-                assert label.height == 4
+                assert label.height == 1
                 assert app.query_one("#" + key).region.y == label.bottom + 1
             assert app.query_one("#provider").region.height == 3
             for key in ("more", "check", "start"):
                 button = app.query_one("#" + key, Button)
                 lines = str(button.label).splitlines()
-                assert len(lines) == (4 if key == "start" else 1)
+                assert len(lines) == 1
                 if key == "start":
                     rendered = app.screen._compositor.render_strips()
                     for y, line in enumerate(lines, start=start.y + 1):
@@ -290,5 +290,36 @@ def test_hover_moves_between_settings_without_changing_values() -> None:
             assert app.query_one("#analysis SelectCurrent").mouse_hover
             await pilot.press("tab")
             assert cache.has_focus and cache.styles.background.a == 1
+
+    asyncio.run(run())
+
+
+def test_offline_tool_check_and_provider_change(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+
+    async def run() -> None:
+        app = AgentApp()
+        async with app.run_test(size=(120, 55)) as pilot:
+            app.query_one("#provider", Select).value = "openrouter"
+            await pilot.pause()
+            await pilot.click("#more")
+            await pilot.pause()
+            for key in ("read_file", "write_file", "run_python"):
+                assert not app.checked(key)
+                app.query_one("#" + key, Checkbox).value = True
+                assert f"--tool={key}" in app.arguments()
+            app.query_one("#workspace", Input).value = str(tmp_path)
+            await pilot.pause()
+            await pilot.click("#check")
+            await app.workers.wait_for_complete()
+            report = app.query_one("#check-result")
+            assert report.display
+            assert "read_file, write_file, run_python" in str(report.render())
+            assert not app.process
+            app.query_one("#provider", Select).value = "aicrew"
+            await pilot.pause()
+            assert not report.display
+            assert not app.checked("run_python")
+            assert not any(arg.startswith("--tool=") for arg in app.arguments())
 
     asyncio.run(run())

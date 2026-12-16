@@ -34,7 +34,7 @@ from textual.widgets import (
 
 from agent.config import load_config
 from agent.menu import MODELS, PROXY_VARIABLES
-from agent.pixels import pixels
+from agent.tools import TOOL_REGISTRY
 
 # Two square pixels per terminal cell, top and bottom respectively.
 _CAT = (
@@ -107,11 +107,10 @@ def _cli_env(*, direct: bool = False) -> dict[str, str]:
     """Use the launcher's package even when the working directory contains another agent."""
     source = Path(__file__).resolve()
     if not source.is_file():
-        raise ValueError("Файлы TUI изменились. Вернитесь в ветку интерфейса и перезапустите agent-tui.")
-    env = {
-        k: v for k, v in os.environ.items()
-        if not direct or k.lower() not in PROXY_VARIABLES
-    }
+        raise ValueError(
+            "Файлы TUI изменились. Вернитесь в ветку интерфейса и перезапустите agent-tui."
+        )
+    env = {k: v for k, v in os.environ.items() if not direct or k.lower() not in PROXY_VARIABLES}
     paths = [str(source.parent.parent)]
     if env.get("PYTHONPATH"):
         paths.append(env["PYTHONPATH"])
@@ -119,7 +118,7 @@ def _cli_env(*, direct: bool = False) -> dict[str, str]:
     return env
 
 
-class PixelSwitch(Checkbox):
+class SettingSwitch(Checkbox):
     def render(self) -> Content:
         badge = " ВКЛ  " if self.value else " ВЫКЛ "
         colors = "#0c0911 on #90e7e1" if self.value else "#e2d9ee on #49395d"
@@ -219,7 +218,7 @@ class AgentApp(App):
     BINDINGS: ClassVar = [
         ("ctrl+s", "start", "Начать"),
         ("ctrl+n", "reset", "Новый диалог"),
-        ("f2", "settings", "Настройки"),
+        ("f2", "settings", "Завершить диалог → настройки"),
         ("ctrl+q", "quit", "Выход"),
     ]
     ENABLE_COMMAND_PALETTE = False
@@ -243,8 +242,6 @@ class AgentApp(App):
         text-wrap: nowrap; text-overflow: ellipsis;
     }
     #settings { align-horizontal: center; }
-    .pixel #utilities #more { width: 32; }
-    .pixel #switches { grid-rows: 1; }
     #fields, #switches, #utilities, #advanced, #actions {
         width: 100%; max-width: 84; height: auto;
     }
@@ -256,20 +253,19 @@ class AgentApp(App):
     #fields Label, #advanced Label { margin-bottom: 1; }
     #utilities { height: 1; margin-top: 1; align-horizontal: center; }
     #utilities Button { margin: 0 1; width: 1fr; }
+    #check-result { width: 100%; max-width: 84; height: auto; margin-top: 1; color: #90e7e1; }
+    #check-result.failed { color: #ffa89c; }
+    #tools { height: auto; }
+    #tools Checkbox { margin-top: 1; }
+    #tool-info { color: #cbbce1; margin-top: 1; }
     #actions { align-horizontal: center; margin-top: 1; height: 3; }
     #start { width: 39; max-width: 100%; height: 3; margin: 0; }
-    .pixel #utilities, .pixel #utilities Button { height: 3; }
-    .pixel #actions, .pixel #start { height: 6; }
-    .pixel #start { padding: 1 4; width: 47; }
-    .pixel #fields, .pixel #switches, .pixel #utilities, .pixel #advanced, .pixel #actions, .pixel #welcome { max-width: 116; }
-    .pixel #fields { grid-gutter: 1 4; }
-    .pixel #switches { margin-top: 1; }
-    .pixel #fields Label { height: 4; }
-    .pixel Select, .pixel Select > SelectCurrent { height: 3; }
-    .pixel Select > SelectCurrent { padding: 1 2; }
+    .roomy #utilities, .roomy #utilities Button { height: 3; }
+    .roomy Select, .roomy Select > SelectCurrent { height: 3; }
+    .roomy Select > SelectCurrent { padding: 1 2; }
     .short #settings { padding: 0 2; }
     .short #fields { margin-top: 0; }
-    PixelSwitch { width: 100%; }
+    SettingSwitch { width: 100%; }
     Select, Input { width: 100%; max-width: 84; height: 1; }
     Select > SelectCurrent, Input {
         border: none; background: #21182f; color: #f3edff; padding: 0 1; height: 1;
@@ -319,6 +315,7 @@ class AgentApp(App):
     process: asyncio.subprocess.Process | None = None
     started: float | None = None
     generation = 0
+    settings_revision = 0
 
     def compose(self) -> ComposeResult:
         yield Static("", id="title", markup=False, classes="hidden")
@@ -328,10 +325,10 @@ class AgentApp(App):
                 yield Static(id="summary", markup=False)
             with Grid(id="fields"):
                 for key, title, choices in [
-                    ("provider", "ПРОВАЙДЕР", [("AICrew", "aicrew"), ("OpenRouter", "openrouter")]),
+                    ("provider", "Провайдер", [("AICrew", "aicrew"), ("OpenRouter", "openrouter")]),
                     (
                         "config",
-                        "РЕЖИМ",
+                        "Конфигурация",
                         [
                             ("clarification · скил уточнений", "clarification"),
                             ("prompt_only · правила в промпте", "prompt_only"),
@@ -339,8 +336,8 @@ class AgentApp(App):
                             ("Свой YAML", "custom"),
                         ],
                     ),
-                    ("model", "ОТВЕТ", [("nemo-think", "nemo-think")]),
-                    ("analysis", "УТОЧНЕНИЯ", [("nemo-fast", "nemo-fast")]),
+                    ("model", "Модель ответа", [("nemo-think", "nemo-think")]),
+                    ("analysis", "Модель уточнений", [("nemo-fast", "nemo-fast")]),
                 ]:
                     with Vertical(id=key + "-field"):
                         yield Label(title, id=key + "-label", name=title)
@@ -350,16 +347,30 @@ class AgentApp(App):
                         elif key != "provider":
                             yield Input(placeholder="ID модели", id=key + "-id", classes="hidden")
             with Grid(id="switches"):
-                yield PixelSwitch("Трасса", True, id="trace")
-                yield PixelSwitch("Кэш", True, id="cache")
-                yield PixelSwitch("Без прокси", True, id="direct")
-                yield PixelSwitch(
+                yield SettingSwitch("Показывать трассу", True, id="trace")
+                yield SettingSwitch("Кэш ответов", True, id="cache")
+                yield SettingSwitch("Без прокси", True, id="direct")
+                yield SettingSwitch(
                     "Без рассуждений", id="fast", tooltip="Без рассуждений при анализе"
                 )
             with Horizontal(id="utilities"):
-                yield Button("Показать опции", id="more")
-                yield Button("Проверить YAML", id="check")
+                yield Button(
+                    "Опции и инструменты",
+                    id="more",
+                    tooltip="Таймаут, файлы, рабочая папка и доступ к инструментам",
+                )
+                yield Button(
+                    "Проверить без API",
+                    id="check",
+                    tooltip="Проверить YAML, скилы и инструменты без запросов к модели",
+                )
+            yield Static("", id="check-result", classes="hidden", markup=False)
             with Vertical(id="advanced", classes="hidden"):
+                yield Static(id="tool-info", markup=False)
+                with Vertical(id="tools"):
+                    yield SettingSwitch("Читать файлы", id="read_file")
+                    yield SettingSwitch("Создавать и перезаписывать файлы", id="write_file")
+                    yield SettingSwitch("Выполнять Python без песочницы", id="run_python")
                 for key, title in [
                     ("timeout", "Таймаут в секундах · 60"),
                     ("trace-file", "Файл трассы JSONL"),
@@ -369,7 +380,11 @@ class AgentApp(App):
                     yield Label(title, name=title)
                     yield Input(id=key, placeholder=title)
             with Horizontal(id="actions"):
-                yield Button("НАЧАТЬ", id="start")
+                yield Button(
+                    "Начать диалог",
+                    id="start",
+                    tooltip="Открыть новый диалог с выбранными параметрами · Ctrl+S",
+                )
         yield RichLog(id="log", wrap=True, min_width=1, classes="hidden")
         yield Static("", id="status", classes="hidden", markup=False)
         with Horizontal(id="compose", classes="hidden"):
@@ -381,25 +396,17 @@ class AgentApp(App):
         self.screen.set_class(event.size.width < 68, "narrow")
         self.screen.set_class(event.size.height < 30, "short")
         self.screen.set_class(event.size.width < 54, "stack")
-        self.screen.set_class(event.size.width >= 122 and event.size.height >= 30, "pixel")
-        self.lettering()
-
-    def lettering(self) -> None:
-        large = self.screen.has_class("pixel")
-        self.query_one("#start", Button).label = pixels("НАЧАТЬ") if large else "НАЧАТЬ"
-        for label in self.query("#fields Label").results(Label):
-            title = label.name or ""
-            label.update(pixels(title) if large else title)
-        opened = self.query_one("#advanced").display
-        self.query_one("#more", Button).label = "Скрыть опции" if opened else "Показать опции"
+        self.screen.set_class(event.size.width >= 68 and event.size.height >= 36, "roomy")
 
     @on(Button.Pressed, "#more")
     def toggle_advanced(self) -> None:
         advanced = self.query_one("#advanced")
         advanced.display = not advanced.display
-        self.lettering()
+        count = sum(self.checked(key) for key in TOOL_REGISTRY)
+        closed = f"Опции · инструментов {count}" if count else "Опции и инструменты"
+        self.query_one("#more", Button).label = "Скрыть опции" if advanced.display else closed
         if advanced.display:
-            self.query_one("#timeout").focus()
+            self.query_one("#read_file" if self.query_one("#tools").display else "#timeout").focus()
 
     async def on_event(self, event: events.Event) -> None:
         # Keep keyboard focus intact while the pointer previews another control.
@@ -456,7 +463,7 @@ class AgentApp(App):
         directory = str(location)
         if location.is_relative_to(Path.home()):
             directory = "~/" + str(location.relative_to(Path.home()))
-        summary = Text(pixels("AGENT") + "\n", style="bold #c498ff")
+        summary = Text("\nAgent · Настройка диалога\n", style="bold #c498ff")
         summary.append(directory + "\n", style="#b5a8c9")
         summary.append(
             {
@@ -469,6 +476,19 @@ class AgentApp(App):
         )
         summary.append("\nTab  выбор поля    Enter  открыть список", style="#90e7e1")
         self.query_one("#summary", Static).update(summary)
+        router = self.choice("provider") == "openrouter"
+        self.query_one("#tools").display = router
+        if not router:
+            if not self.query_one("#advanced").display:
+                self.query_one("#more", Button).label = "Опции и инструменты"
+            for key in TOOL_REGISTRY:
+                self.query_one("#" + key, Checkbox).value = False
+        self.query_one("#tool-info", Static).update(
+            "Дополнительно к YAML. Данные файлов могут попасть в модель. "
+            "Разрешайте выполнение кода только в изолированной среде."
+            if router
+            else "Для инструментов выберите OpenRouter. Клиент AICrew их не поддерживает."
+        )
         skills = config in ("clarification", "custom")
         self.query_one("#path").display = config == "custom"
         self.query_one("#analysis-field").display = skills
@@ -490,6 +510,8 @@ class AgentApp(App):
         args = [f"--provider={provider}", f"--config={name}"]
         if config.tools and provider == "aicrew":
             raise ValueError("Для инструментов выберите OpenRouter")
+        if provider == "openrouter":
+            args.extend(f"--tool={key}" for key in TOOL_REGISTRY if self.checked(key))
         if self.field("workspace"):
             args.append("--workspace=" + self.field("workspace"))
         if check:
@@ -515,19 +537,35 @@ class AgentApp(App):
         return [*args, "--json-stdio"]
 
     @on(Button.Pressed, "#check")
-    @work
+    @work(exclusive=True, group="config-check")
     async def check_yaml(self) -> None:
         try:
             args = self.arguments(check=True)
+            revision = self.settings_revision
             proc = await asyncio.create_subprocess_exec(
                 sys.executable, "-P", "-m", "agent", *args, env=_cli_env(), stdout=-1, stderr=-2
             )
             result, _ = await proc.communicate()
-            self.notify(
-                result.decode().strip(), severity="error" if proc.returncode else "information"
-            )
+            if revision != self.settings_revision:
+                return
+            message = result.decode().strip()
+            failed = bool(proc.returncode)
         except (ValueError, OSError) as exc:
-            self.notify(str(exc), severity="error")
+            message, failed = str(exc), True
+        report = self.query_one("#check-result", Static)
+        report.set_class(failed, "failed")
+        report.update(
+            ("Ошибка проверки" if failed else "Конфигурация проверена без API") + "\n" + message
+        )
+        report.display = True
+        report.scroll_visible()
+
+    @on(Input.Changed)
+    @on(Checkbox.Changed)
+    @on(Select.Changed)
+    def clear_report(self) -> None:
+        self.settings_revision += 1
+        self.query_one("#check-result").display = False
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         if action in ("start", "settings", "reset"):

@@ -80,7 +80,9 @@ def test_cli_reports_config_error_before_creating_client(
     assert "Укажи модель при запуске" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("from_cli", [True, False])
 def test_cli_enables_configured_tool_in_explicit_workspace(
+    from_cli: bool,
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     workspace = tmp_path / "workspace"
@@ -88,8 +90,9 @@ def test_cli_enables_configured_tool_in_explicit_workspace(
     (workspace / "notes.txt").write_text("Содержимое", encoding="utf-8")
     (tmp_path / "base.md").write_text("Помогай писать код.", encoding="utf-8")
     config = tmp_path / "tools.yaml"
+    tools = "[]" if from_cli else "[read_file]"
     config.write_text(
-        "name: demo\nsystem_prompt: base.md\ntools: [read_file]\nmax_tool_calls: 1\n",
+        f"name: demo\nsystem_prompt: base.md\ntools: {tools}\nmax_tool_calls: 1\n",
         encoding="utf-8",
     )
     read_file = {
@@ -103,6 +106,8 @@ def test_cli_enables_configured_tool_in_explicit_workspace(
     monkeypatch.setattr("builtins.input", lambda _: next(answers))
     args = ["--model", "test/model", "--config", str(config), "--workspace", str(workspace)]
 
+    if from_cli:
+        args.append("--tool=read_file")
     assert cli.main([*args, "--trace", "--no-cache"]) == 0
     assert fake.calls[1].messages[-1]["content"] == "Содержимое"
     assert fake.calls[1].tool_choice == "none"

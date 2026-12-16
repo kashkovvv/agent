@@ -27,6 +27,7 @@ from agent.llm import (
     IncompleteStreamError,
     OpenAICompatLLM,
 )
+from agent.tools import TOOL_REGISTRY
 from agent.types import AgentProtocol, Event, ProviderCapacityError, Usage
 from evals.cache import CachedLLM
 
@@ -188,6 +189,13 @@ def main(argv: list[str] | None = None) -> int:
         description="Ручной диалог с агентом через OpenRouter или AICrew."
     )
     parser.add_argument("--json-stdio", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument(
+        "--tool",
+        action="append",
+        choices=sorted(TOOL_REGISTRY),
+        default=[],
+        help="Добавить инструмент к YAML на этот запуск. Можно повторять.",
+    )
     parser.add_argument("--config", default="bare", help="Имя варианта или путь к YAML.")
     parser.add_argument("--check-config", action="store_true", help="Проверить конфиг без API.")
     parser.add_argument("--provider", choices=("openrouter", "aicrew"), default="openrouter")
@@ -219,6 +227,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         config = load_config(args.config)
+        config.tools = list(dict.fromkeys([*config.tools, *args.tool]))
         if args.provider == "aicrew" and config.tools:
             raise ConfigError("AICrew не поддерживает вызов инструментов.")
         if args.analysis_model is not None and (
