@@ -3,7 +3,7 @@
 import os
 import re
 import stat
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -146,7 +146,7 @@ def _entries(fd: int, device: int, budget: _Budget) -> list[tuple[str, bool]]:
 
 def _walk(
     fd: int, at: PurePosixPath, device: int, budget: _Budget, depth: int, *, searching: bool,
-) -> Iterator[tuple[int, str, PurePosixPath, bool]]:
+) -> Generator[tuple[int, str, PurePosixPath, bool], None, None]:
     for name, directory in _entries(fd, device, budget):
         if budget.timed_out():
             return
@@ -181,7 +181,7 @@ def list_workspace(workspace: Path, *, path: str, depth: str) -> dict:
         raise ValueError("Tree depth must be 1, 2, 3 or 4")
     root = _relative(path)
     budget = _Budget()
-    entries = []
+    entries: list[dict[str, str]] = []
     with _directory(workspace, root) as (fd, device):
         walk = _walk(fd, root, device, budget, int(depth), searching=False)
         try:
@@ -255,7 +255,7 @@ def search_workspace(workspace: Path, *, path: str, query: str) -> dict:
     root = _relative(path)
     needle = query.casefold()
     budget = _Budget()
-    matches = []
+    matches: list[dict[str, str | int]] = []
     with _directory(workspace, root) as (fd, device):
         walk = _walk(fd, root, device, budget, MAX_DEPTH, searching=True)
         try:

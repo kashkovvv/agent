@@ -316,7 +316,7 @@ def _python_runtime_mounts(root: Path) -> list[str]:
         return []
 
     base = Path(sys.base_prefix).resolve(strict=True)
-    raw = Path(sys._base_executable)
+    raw = Path(sys._base_executable)  # type: ignore[attr-defined]  # Present in CPython
     trusted = raw.resolve(strict=True)
     if executable != trusted:
         raise ValueError("Unsupported external project interpreter; recreate .venv with Harness Python")
