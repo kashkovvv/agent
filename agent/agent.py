@@ -232,7 +232,9 @@ class Agent(AgentProtocol):
             and implementation_requested(pending_dialogue.request)
         )
         test_first = re.search(
-            r"(?i)\b(?:tdd|test.first|сначала.{0,30}(?:тест\w*|pytest))\b",
+            r"(?i)\b(?:tdd|test[- ]first|сначала\s+"
+            r"(?:(?:напиши|подготовь|создай|добавь|запусти|выполни|прогони)\s+)?"
+            r"(?:(?:отдельн\w*|юнит[- ])\s*)?(?:тест\w*|pytest))\b",
             execution_scope,
         )
         requested = {}

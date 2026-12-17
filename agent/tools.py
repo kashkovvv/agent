@@ -292,11 +292,11 @@ class ToolRunner:
                 "Не обходи запреты через другие инструменты. Отчитайся только о подтверждённых действиях и укажи, что осталось.",
             }
         requested = (context.requested or {}).copy() if context else {}
-        from agent.catalog import has_implementation
+        from agent.catalog import has_implementation, is_test_artifact
 
         def ready(when: str) -> bool:
             if when == "source":
-                return has_implementation(reads)
+                return has_implementation(created)
             return when == "start" or bool(reads)
 
         while True:
@@ -490,6 +490,34 @@ class ToolRunner:
             messages.append(request)
             for call in calls:
                 if remaining > 0:
+                    # Tool calls in one response were all chosen before the model received
+                    # testing guidance. Re-request just the test calls after that guidance.
+                    function = call.get("function")
+                    function = function if isinstance(function, dict) else {}
+                    action = function.get("name")
+                    deferred = False
+                    if requested.get("skill_testing") == "source":
+                        deferred = action == "run_tests"
+                        if action == "write_file":
+                            try:
+                                args = json.loads(function.get("arguments", ""))
+                            except (TypeError, ValueError):
+                                args = None
+                            path = args.get("path") if isinstance(args, dict) else None
+                            deferred = isinstance(path, str) and is_test_artifact(path)
+                    if deferred:
+                        remaining -= 1
+                        messages.append(
+                            {
+                                "role": "tool",
+                                "tool_call_id": call["id"],
+                                "content": (
+                                    "Вызов не выполнен. Сначала сохрани реализацию и учти "
+                                    "рекомендации навыка тестирования, затем повтори вызов."
+                                ),
+                            }
+                        )
+                        continue
                     result = self._run(call, trace, failed, created, reads, trace_start)
                     remaining -= 1
                     if self.waiting:
@@ -566,7 +594,7 @@ class ToolRunner:
                 if (self.context.requested or {}).get(name) == "source":
                     from agent.catalog import has_implementation
 
-                    if not has_implementation(reads):
+                    if not has_implementation(created):
                         data["outcome"] = "missing_evidence"
                         raise ValueError("Сначала нужен исходник реализации, затем тестирование.")
                 marker = (name, self.version)

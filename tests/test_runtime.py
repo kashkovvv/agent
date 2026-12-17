@@ -1,7 +1,9 @@
 """Offline agent integration with actual project interpreters, no external model."""
 
 import json
+import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 
@@ -286,3 +288,88 @@ def test_uv_lock_is_frozen(tmp_path, isolated):
     (tmp_path / "test_sum.py").write_text("def test_sum(): assert 1+1==2")
     result = runtime.project_run(tmp_path)
     assert result["diagnosis"] == "passed" and (tmp_path / "uv.lock").read_bytes() == lock
+
+
+@pytest.fixture
+def external_python_dir():
+    # /dev/shm may be the suite's TMPDIR; it is deliberately not a runtime mount location.
+    with TemporaryDirectory(prefix="harness-test-runtime-", dir="/tmp") as directory:
+        yield Path(directory)
+
+
+def test_external_python_mounts_only_trusted_runtime(external_python_dir, monkeypatch):
+    stack = external_python_dir / "runtimes"
+    base = stack / "python-release"
+    binary = base / "bin" / "python"
+    binary.parent.mkdir(parents=True)
+    binary.touch()
+    alias = stack / "python-stable"
+    alias.symlink_to(base)
+    stdlib = base / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}"
+    (stdlib / "encodings").mkdir(parents=True)
+    (stdlib / "encodings" / "__init__.py").touch()
+    (stdlib / "site-packages").mkdir()
+    library = base / "lib" / "libpython3.11.so.1.0"
+    library.touch()
+    project = external_python_dir / "project"
+    venv_bin = project / ".venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    (venv_bin / "python").symlink_to(alias / "bin" / "python")
+    (project / ".venv" / "pyvenv.cfg").write_text("home = /an/unrelated/path")
+
+    monkeypatch.setattr(runtime.sys, "_base_executable", str(alias / "bin" / "python"))
+    monkeypatch.setattr(runtime.sys, "base_prefix", str(base))
+    monkeypatch.setattr(runtime.sys, "base_exec_prefix", str(base))
+    config = {
+        "LIBDEST": str(stdlib),
+        "LIBDIR": str(base / "lib"),
+        "LDLIBRARY": library.name,
+        "INSTSONAME": library.name,
+    }
+    monkeypatch.setattr(runtime.sysconfig, "get_config_var", config.get)
+
+    assert runtime._python_runtime_mounts(project) == [
+        "--ro-bind", str(binary), str(binary),
+        "--ro-bind", str(stdlib), str(stdlib),
+        "--tmpfs", str(stdlib / "site-packages"),
+        "--ro-bind", str(library), str(library),
+        "--symlink", str(base), str(alias),
+    ]
+    sibling = stack / "other-python"
+    sibling.touch()
+    (venv_bin / "python").unlink()
+    (venv_bin / "python").symlink_to(sibling)
+    with pytest.raises(ValueError, match="Unsupported external project interpreter"):
+        runtime._python_runtime_mounts(project)
+    venv_cfg = project / ".venv" / "pyvenv.cfg"
+    venv_cfg.unlink()
+    venv_cfg.symlink_to(sibling)
+    with pytest.raises(ValueError, match=r"Invalid project \.venv layout"):
+        runtime._python_runtime_mounts(project)
+
+
+def test_project_python_uses_runtime_version_without_access_to_outer_parent(tmp_path, isolated):
+    from agent.programs import run_program
+
+    project = tmp_path / "project"
+    project.mkdir()
+    canary = tmp_path / "outside.txt"
+    canary.write_text("not visible inside the namespace")
+    major, minor = sys.version_info[:2]
+    content = f"""import bz2
+from pathlib import Path
+import sys
+assert sys.version_info[:2] == ({major}, {minor})
+assert sys.prefix == '/project/.venv'
+assert not Path({str(canary)!r}).exists()
+assert bz2.decompress(bz2.compress(b'probe')) == b'probe'
+"""
+    (project / "smoke.py").write_text(content)
+    eol = chr(10)
+    (project / "test_smoke.py").write_text(
+        "def test_stdio():" + eol + "".join("    " + line + eol for line in content.splitlines())
+    )
+    tests = runtime.project_run(project)
+    program = run_program(project, path="smoke.py")
+    assert tests["exit_code"] == 0 and tests["tests"]["passed"] == 1, tests
+    assert program["exit_code"] == 0 and program["environment"] == "reused", program

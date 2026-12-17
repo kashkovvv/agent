@@ -5,6 +5,7 @@ import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import PurePosixPath
 
 from agent.permissions import Permissions
 from agent.types import LLMClient, Message
@@ -49,8 +50,12 @@ _IMPLEMENTATION = re.compile(
     r"(?i)(?:^|[.!?\n]\s*)\s*(?:(?:пожалуйста,?\s+|можешь\s+|могли бы вы\s+))*"
     r"(?:(?:на\s+[^,;!?\n]{1,32}\s+)?(?:напиши|написать|реализуй|реализовать|сделай|"
     r"создай|разработай)\b|(?:write|implement|build|create)\b)"
-    r"[^.!?\n]{0,80}?\b(?:функци\w*|скрипт\w*|класс\w*|парсер\w*|к[эе]ш\w*|"
-    r"автомат\w*|алгоритм\w*|дерев\w*|структур\w* данных|function\b|script\b|class\b|parser\b|cache\b|automaton\b|algorithm\b|data structure\b)"
+    # Treat a dot inside a path such as calc.py as part of the word, not as a clause break.
+    r"(?P<lead>(?:[^.!?\n]|\.(?=[\w-])){0,80}?)"
+    r"\b(?P<artifact>функци\w*|скрипт\w*|модул\w*|класс\w*|парсер\w*|к[эе]ш\w*|"
+    r"автомат\w*|алгоритм\w*|дерев\w*|структур\w* данных|"
+    r"function\b|script\b|module\b|class\b|parser\b|cache\b|automaton\b|"
+    r"algorithm\b|data structure\b)"
 )
 _EXPLICIT_CONTRACT = re.compile(
     r"(?:\b[A-Za-z_]\w*\([^()\n]{0,100}\)\s*->\s*\w"
@@ -70,34 +75,47 @@ _LANGUAGE = re.compile(
 )
 
 
+_TEST_SUBJECT = re.compile(
+    r"(?i)\b(?:тест(?:ы|ами|ов|а|ирование)?|pytest|unittest|tests?|tests?_[\w-]+)\b"
+)
+_SOURCE_EXTENSIONS = {
+    ".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".cpp",
+    ".c", ".h", ".hpp", ".go", ".rs", ".java", ".rb", ".php", ".sh",
+}
+
+
 def implementation_requested(text: str) -> bool:
     head = re.split(r"(?m)^\s*```", text, maxsplit=1)[0].strip()
-    return bool(_IMPLEMENTATION.search(head))
+    return any(not _TEST_SUBJECT.search(m["lead"]) for m in _IMPLEMENTATION.finditer(head))
+
+
+def is_test_artifact(name: str) -> bool:
+    path = PurePosixPath(name.replace(chr(92), "/"))
+    return path.suffix.casefold() in _SOURCE_EXTENSIONS and bool(
+        {part.casefold() for part in path.parts[:-1]} & {"tests", "test", "__tests__", "spec"}
+        or path.stem.casefold() == "conftest"
+        or path.stem.endswith(("Test", "Tests"))
+        or re.search(r"(?i)(?:^test_|^tests?$|[_.-](?:tests?|spec)$)", path.stem)
+    )
 
 
 def has_implementation(artifacts: dict[str, str]) -> bool:
-    extensions = {".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".cpp",
-                  ".c", ".h", ".hpp", ".go", ".rs", ".java", ".rb", ".php", ".sh"}
-    from pathlib import PurePosixPath
-    for name in artifacts:
+    for name, source in artifacts.items():
         path = PurePosixPath(name.replace(chr(92), "/"))
-        stem = path.stem.casefold()
-        if path.suffix.casefold() not in extensions:
-            continue
-        if set(part.casefold() for part in path.parts[:-1]) & {"tests", "test", "__tests__", "spec"}:
-            continue
-        if stem in {"conftest", "setup", "__init__"} or re.search(
-            r"(?i)(?:^test_|^test$|[_.-](?:tests?|spec)$|Test$)", path.stem
+        if (
+            path.suffix.casefold() in _SOURCE_EXTENSIONS
+            and source.strip()
+            and path.stem.casefold() not in {"setup", "__init__"}
+            and not is_test_artifact(name)
         ):
-            continue
-        return True
+            return True
     return False
 
 
 def needs_clarification_check(text: str) -> bool:
     head = re.split(r"(?m)^\s*```", text, maxsplit=1)[0].strip()
     return (
-        bool(_IMPLEMENTATION.search(head))
+        implementation_requested(head)
         and not _EXPLICIT_CONTRACT.search(text)
         and not (
             _LANGUAGE.search(head)
@@ -290,6 +308,9 @@ register_skill(
         "Тестирование",
         "Load testing strategy for a requested test suite. This does not execute tests.",
         testing,
-        request=r"(?i)(?<!не )\b(?:напиши|подготовь|запусти|создай|добавь|прогони|выполни|покрой) [^.!?\n]{0,80}(?:тест|pytest)",
+        request=(
+            r"(?i)(?<!не )\b(?:напиши|подготовь|запусти|создай|добавь|прогони|выполни|покрой)"
+            r" [^.!?\n]{0,80}\b(?:тест(?:ы|ами|ов|а|ирование)?|pytest)\b"
+        ),
     ),
 )

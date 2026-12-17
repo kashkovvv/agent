@@ -1,8 +1,13 @@
 import json
+
 import pytest
 
-from agent.agent import Agent
-from agent.catalog import has_implementation, required_contract
+from agent.catalog import (
+    has_implementation,
+    implementation_requested,
+    is_test_artifact,
+    required_contract,
+)
 from agent.config import build_agent, load_config
 from agent.llm import FakeLLM
 from agent.types import LLMResponse
@@ -87,3 +92,112 @@ def test_inline_test_guidance_without_file_access(tmp_path):
     assert any(e.kind == "skill" and e.name == "testing" for e in agent.trace)
     assert not any(e.name == "missing_evidence" for e in agent.trace)
     assert not any(e.name == "run_tests" for e in agent.trace)
+
+
+DEMO = (
+    "Создай Python-модуль calc.py с функцией add(a,b) для целых чисел. "
+    "Добавь отдельный файл test_calc.py с двумя проверками pytest для 2+3 и -1+1. "
+    "Запусти pytest. Без уточнений."
+)
+SOURCE = "def add(a,b): return a+b"
+TESTS = (
+    "from calc import add\n"
+    "def test_positive(): assert add(2, 3) == 5\n"
+    "def test_signed(): assert add(-1, 1) == 0\n"
+)
+
+
+def batch(*replies):
+    calls = [
+        {**call, "id": f"{call['id']}-{idx}"}
+        for idx, reply in enumerate(replies)
+        for call in reply.tool_calls
+    ]
+    return LLMResponse("", tool_calls=calls)
+
+
+def interactions(agent):
+    return [
+        (e.name, e.data.get("path"))
+        for e in agent.trace if e.kind in ("skill", "tool")
+    ]
+
+
+def test_exact_demo_waits_for_confirmed_new_source_and_reissues_batched_tests(tmp_path, isolated):
+    # Reading an unrelated source cannot satisfy this new implementation request.
+    (tmp_path / "existing.py").write_text("def old(): pass")
+    source = tool("write_file", path="calc.py", content=SOURCE)
+    tests = tool("write_file", path="test_calc.py", content=TESTS)
+    pytest_call = tool("run_tests")
+    main = FakeLLM([
+        tool("read_file", path="existing.py"),
+        batch(source, tests, pytest_call),
+        batch(tests, pytest_call),
+        "готово",
+    ])
+    agent = make(tmp_path, main, FakeLLM([]), "execute")
+    result = agent.send(DEMO)
+    assert interactions(agent) == [
+        ("read_file", "existing.py"),
+        ("write_file", "calc.py"),
+        ("testing", None),
+        ("write_file", "test_calc.py"),
+        ("run_tests", None),
+    ]
+    assert "skill_testing" not in str(main.calls[1].tools)
+    assert any("Вызов не выполнен" in m["content"] for m in main.calls[2].messages
+               if m["role"] == "tool")
+    for idx, message in enumerate(main.calls[2].messages):
+        if not message.get("tool_calls"):
+            continue
+        ids = [call["id"] for call in message["tool_calls"]]
+        results = main.calls[2].messages[idx+1:idx+1+len(ids)]
+        assert [m["tool_call_id"] for m in results] == ids
+    event = next(e for e in agent.trace if e.name == "run_tests")
+    assert event.data["exit_code"] == 0
+    assert event.data["tests"]["passed"] == 2
+    assert "прошло 2 из 2" in result
+
+
+@pytest.mark.parametrize(("order", "first"), [
+    ("Сначала исходник, потом тесты. Добавь тесты на pytest.", ("write_file", "calc.py")),
+    ("Сначала напиши тесты на pytest, затем исходник.", ("testing", None)),
+])
+def test_distinguishes_source_first_from_explicit_tdd(tmp_path, order, first):
+    main = FakeLLM([tool("write_file", path="calc.py", content=SOURCE), "готово"])
+    agent = make(tmp_path, main, FakeLLM([]), "write")
+    agent.send("Напиши на Python функцию add(a,b). Без уточнений. " + order)
+    assert interactions(agent)[0] == first
+
+
+def test_test_only_for_existing_source_remains_available(tmp_path):
+    (tmp_path / "calc.py").write_text(SOURCE)
+    prompt = "Напиши тесты для функции add в существующем calc.py. Сохрани тесты в test_calc.py."
+    assert not implementation_requested(prompt)
+    main = FakeLLM([tool("read_file", path="calc.py"),
+                    tool("write_file", path="test_calc.py", content=TESTS), "готово"])
+    agent = make(tmp_path, main, FakeLLM([]), "write")
+    agent.send(prompt)
+    assert interactions(agent) == [
+        ("testing", None), ("read_file", "calc.py"), ("write_file", "test_calc.py")
+    ]
+    assert (tmp_path / "calc.py").read_text() == SOURCE
+
+
+def test_file_name_dot_does_not_hide_implementation():
+    assert implementation_requested("Создай calc.py с функцией add(a,b).")
+    assert implementation_requested("Создай Python-модуль calc.py с функцией add(a,b).")
+    assert not has_implementation({"calc.py": "", "test_calc.py": TESTS, "README.md": SOURCE})
+
+
+def test_verb_testing_connection_does_not_dispatch_testing(tmp_path):
+    agent = make(tmp_path, FakeLLM(["готово"]), FakeLLM([]))
+    agent.send("Напиши на Python функцию, которая тестирует подключение. Без уточнений.")
+    assert not interactions(agent)
+
+
+def test_conventional_test_names_do_not_match_real_source_suffixes():
+    assert has_implementation({"shortest.py": "def shortest(): pass"})
+    assert is_test_artifact("tests.py")
+    assert is_test_artifact("ShortestTest.java")
+    assert not has_implementation({"tests.py": TESTS, "ShortestTest.java": "class ShortestTest {}"})
