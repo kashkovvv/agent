@@ -4,6 +4,7 @@ import asyncio
 import json
 from copy import deepcopy
 from dataclasses import dataclass, field
+from io import StringIO
 from pathlib import Path
 from threading import Event as Signal
 from threading import Thread
@@ -29,8 +30,10 @@ from agent.progress import observer
 from agent.runtime import project_root
 from agent.types import LLMClient
 from agent.web import demo
+from agent.web.updates import RunUpdates
 from agent.workspaces import BROWSER_CONFIRMATIONS, BROWSER_TOOLS, access, browser_access, project
 
+PARTIAL_FRAME_INTERVAL = 0.05  # seconds; coalesce token bursts, not model calls
 DIST = Path(__file__).resolve().parents[2] / "web" / "dist"
 
 
@@ -110,20 +113,23 @@ class Run:
     active: dict = field(default_factory=dict)
     events: list[dict] = field(default_factory=list)
     cancelled: bool = False
-    partial: str = ""
+    partial: StringIO = field(default_factory=StringIO, repr=False)
     skill: str = ""
     id: str = field(default_factory=lambda: uuid4().hex)
     approval: dict | None = None
     signal: Signal = field(default_factory=Signal)
     allowed: bool | str = False
+    updates: RunUpdates = field(default_factory=RunUpdates, repr=False)
 
     def approve(self, action: str, target: str) -> bool | str:
         self.signal.clear()
         self.allowed = False
         self.approval = {"id": uuid4().hex, "action": action, "target": target}
+        self.updates.changed()
         while not self.cancelled and not self.signal.wait(timeout=0.25):
             pass
         self.approval = None
+        self.updates.changed()
         if self.cancelled:
             raise Cancelled
         return self.allowed
@@ -136,21 +142,24 @@ class Run:
         if kind == "llm_client" and phase == "generation":
             self.skill = ""
         self.active = {"kind": kind, "name": name, "phase": phase, "skill": self.skill}
+        self.updates.changed()
 
     def token(self, text: str) -> None:
         if self.cancelled:
             raise Cancelled
         if self.active.get("phase") == "generation":
-            self.partial += text
+            self.partial.write(text)
+            self.updates.changed()
 
     def snapshot(self) -> dict:
-        running = self.status == "running"
+        status = self.status
+        running = status == "running"
         return {
             "id": self.id,
             "approval": self.approval,
             "text": self.text,
-            "status": self.status,
-            "reply": self.partial if running else self.reply,
+            "status": status,
+            "reply": self.partial.getvalue() if running else self.reply,
             "active": self.active if running else None,
             "questions": self.questions,
             "events": self.events,
@@ -220,9 +229,10 @@ class Session:
         finally:
             observer.reset(token)
             run.events = self.events()
-            run.partial = ""
+            run.partial = StringIO()
             run.ms = round((monotonic() - run.started) * 1000)
             run.status = state
+            run.updates.changed()
 
     def events(self) -> list[dict]:
         if not self.agent:
@@ -450,7 +460,16 @@ def create_app(workspace: Path | None = None, runtime_root: Path | None = None) 
 
         async def frames():
             previous = ""
+            next_partial = 0.0
             while True:
+                # Capture before the snapshot: after() cannot miss a concurrent completion.
+                seen = run.updates.revision()
+                if (
+                    run.status == "running" and run.partial.tell() and not run.approval
+                    and (delay := next_partial - monotonic()) > 0
+                ):
+                    await asyncio.sleep(delay)
+                    seen = run.updates.revision()
                 data = run.snapshot()
                 data["grants"] = sorted(session.agent.permissions.grants) if session.agent else []
                 data["blocked"] = len(session.agent.permissions.blocked) if session.agent else 0
@@ -458,11 +477,12 @@ def create_app(workspace: Path | None = None, runtime_root: Path | None = None) 
                     data["events"] = session.events()
                 payload = json.dumps({"index": index, "run": data}, ensure_ascii=False)
                 if payload != previous:
-                    yield f"data: {payload}\n\n"
+                    next_partial = monotonic() + PARTIAL_FRAME_INTERVAL
                     previous = payload
+                    yield f"data: {payload}\n\n"
                 if data["status"] != "running":
                     break
-                await asyncio.sleep(0.10)
+                await run.updates.after(seen)
 
         return StreamingResponse(frames(), media_type="text/event-stream")
 
