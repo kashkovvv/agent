@@ -206,6 +206,12 @@ class Agent(AgentProtocol):
 
         actions = [t for t in runner.tools.values() if t.name not in denied] if runner else []
         execution_scope = action_scope(text)
+        pure_greeting = re.fullmatch(
+            r"(?i)\s*(?:привет|приветствую|здравствуй(?:те)?|доброе утро|добрый день|"
+            r"добрый вечер|hello|hi|hey)[!.,?\s]*", text
+        )
+        if pure_greeting:
+            actions = []
         if re.search(
             r"ничего не меняй|без (?:внесения )?(?:изменений|правок)|не создавай файлов|файлы не создавай|только (?:ревью|чтение)|review only|do not (?:change|modify)",
             execution_scope,
@@ -217,18 +223,34 @@ class Agent(AgentProtocol):
         if re.search(r"не запускай|без запуска|не выполняй код", execution_scope, re.IGNORECASE):
             actions = [t for t in actions if t.risk not in {"execute", "repair"}]
         names = {t.name for t in actions}
+        from agent.catalog import implementation_requested
+
+        clarification = self.memory.get("skill_clarification", {})
+        pending_dialogue = clarification.get("dialogue") if clarification.get("_pending") else None
+        new_implementation = implementation_requested(text) or (
+            pending_dialogue is not None
+            and implementation_requested(pending_dialogue.request)
+        )
+        test_first = re.search(
+            r"(?i)\b(?:tdd|test.first|сначала.{0,30}(?:тест\w*|pytest))\b",
+            execution_scope,
+        )
         requested = {}
-        for key, capability in (self.catalog or {}).items():
+        for key, capability in ({} if pure_greeting else self.catalog or {}).items():
             if set(capability.requires) <= names:
                 name = "skill_" + key
                 previous = self.memory.get(name, {})
                 if previous.get("_pending") or (
                     capability.request and re.search(capability.request, text)
+                ) or (
+                    capability.preflight and capability.preflight(text)
                 ):
                     needs_files = capability.after_observation and not (
                         capability.inline_evidence and re.search(capability.inline_evidence, text)
                     )
                     requested[name] = "observed" if needs_files else "start"
+                    if key == "testing" and new_implementation and "write_file" in names and not test_first:
+                        requested[name] = "source"
                 actions.append(
                     Tool(
                         "skill_" + key,

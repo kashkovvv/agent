@@ -292,6 +292,13 @@ class ToolRunner:
                 "Не обходи запреты через другие инструменты. Отчитайся только о подтверждённых действиях и укажи, что осталось.",
             }
         requested = (context.requested or {}).copy() if context else {}
+        from agent.catalog import has_implementation
+
+        def ready(when: str) -> bool:
+            if when == "source":
+                return has_implementation(reads)
+            return when == "start" or bool(reads)
+
         while True:
             if (
                 perf_counter() >= deadline + self.wait_seconds
@@ -300,7 +307,7 @@ class ToolRunner:
                 trace.append(Event("tool", "limit", status="error"))
                 return "Исчерпан бюджет хода. Оставшиеся действия не выполнены."
             # Explicit intent uses the same validated dispatcher as a model call.
-            selected = next((k for k, v in requested.items() if v == "start" or reads), None)
+            selected = next((k for k, v in requested.items() if ready(v)), None)
             if selected and context and remaining:
                 requested.pop(selected)
                 if (selected, self.version) not in self.used:
@@ -336,6 +343,10 @@ class ToolRunner:
                     definition
                     for definition in self.definitions
                     if (definition["function"]["name"], self.version) not in self.used
+                    and (
+                        requested.get(definition["function"]["name"]) != "source"
+                        or ready("source")
+                    )
                 ]
             }
             if remaining == 0:
@@ -414,7 +425,7 @@ class ToolRunner:
             if (
                 not calls
                 and requested
-                and not reads
+                and not any(ready(when) for when in requested.values())
                 and not any(
                     e.kind == "skill" and "skill_" + e.name in requested
                     for e in trace[trace_start:]
@@ -425,7 +436,11 @@ class ToolRunner:
                     messages.append(
                         {
                             "role": "user",
-                            "content": "Harness: нет подтверждённого чтения. Для проверки файла вызови read_file, для текста в сообщении вызови запрошенный навык.",
+                            "content": (
+                                "Harness: сначала подготовь и сохрани исходник реализации; затем запусти тестирование. Не обходи отказ в записи."
+                                if "source" in requested.values()
+                                else "Harness: нет подтверждённого чтения. Для проверки файла вызови read_file, для текста в сообщении вызови запрошенный навык."
+                            ),
                         }
                     )
                     continue
@@ -548,6 +563,12 @@ class ToolRunner:
                     or len(arguments["goal"]) > 6000
                 ):
                     raise ValueError("Skill requires a bounded goal")
+                if (self.context.requested or {}).get(name) == "source":
+                    from agent.catalog import has_implementation
+
+                    if not has_implementation(reads):
+                        data["outcome"] = "missing_evidence"
+                        raise ValueError("Сначала нужен исходник реализации, затем тестирование.")
                 marker = (name, self.version)
                 if marker in self.used:
                     data["outcome"] = "skipped"

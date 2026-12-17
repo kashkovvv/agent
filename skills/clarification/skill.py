@@ -113,6 +113,7 @@ class ClarificationSkill(Skill):
         super().__init__(**options)
 
     def before(self, turn: Turn) -> Reply | Continue:
+        required = turn.state.pop("_required_contract", {})
         state: Dialogue = turn.state.get("dialogue") or Dialogue(turn.user_text)
         if "dialogue" not in turn.state and "completed" in turn.state:
             prior: Dialogue = turn.state["completed"]
@@ -124,6 +125,24 @@ class ClarificationSkill(Skill):
         turn.denied_tools.update(
             {"write_file", "run_python", "run_tests", "fix_source", "run_program"}
         )
+        if required:
+            if "dialogue" not in turn.state:
+                state = Dialogue(turn.user_text)
+            max_now = min(self.options.get("max_questions", 3),
+                          self.options.get("max_total", 5) - state.count)
+            chosen = [(key, entry[1]) for key, entry in required.items()
+                      if key not in state.asked][:max(0, max_now)]
+            if chosen:
+                turn.state["dialogue"] = state
+                state.summary = turn.user_text
+                lines = []
+                for i, (key, question) in enumerate(chosen, 1):
+                    state.asked[key] = question
+                    state.attempts[key] = 1
+                    lines.append(f"{i}. {question}")
+                state.count += len(chosen)
+                return Reply("\n".join(lines), {"questions": len(chosen)})
+
         result = analyze(
             turn, state.request, asked=state.asked, confirming=bool(state.confirmation_notes)
         )
