@@ -695,6 +695,11 @@ class AgentApp(App):
                 with Vertical(id="tools"):
                     yield SettingSwitch("Показывать содержимое каталогов", id="list_directory")
                     yield SettingSwitch("Читать файлы", id="read_file")
+                    yield SettingSwitch("Поиск по тексту проекта", id="search_workspace")
+                    yield SettingSwitch("Обзор дерева проекта", id="list_workspace")
+                    yield SettingSwitch(
+                        "Внутренний браузер · только разрешённые страницы", id="browser"
+                    )
                     yield SettingSwitch("Создавать и перезаписывать файлы", id="write_file")
                     yield SettingSwitch("Запускать pytest в .venv (Linux, bwrap)", id="run_tests")
                     yield SettingSwitch(
@@ -829,6 +834,10 @@ class AgentApp(App):
                 else "./src или ~/project/src · пусто — текущая папка"
             )
         self.query_one("#available-skills").display = config == "auto"
+        browser = self.query_one("#browser", Checkbox)
+        browser.display = config == "auto"
+        if config != "auto":
+            browser.value = False
         location = Path.cwd()
         directory = str(location)
         if location.is_relative_to(Path.home()):
@@ -886,6 +895,8 @@ class AgentApp(App):
         args = [f"--provider={provider}", f"--config={name}"]
         if name == "auto":
             args.append("--access=none")
+            if self.checked("browser"):
+                args.append("--browser")
             if self.checked("ask"):
                 args.append("--ask")
             args.extend(

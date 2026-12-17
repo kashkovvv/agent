@@ -24,6 +24,17 @@ from agent.types import (
 )
 
 
+def _read_only_tool(tool: Tool) -> bool:
+    return tool.name in {
+        "read_file",
+        "list_directory",
+        "list_workspace",
+        "search_workspace",
+        "browser_targets",
+        "browser_read",
+    }
+
+
 class Agent(AgentProtocol):
     def __init__(
         self,
@@ -78,13 +89,16 @@ class Agent(AgentProtocol):
             else TracedLLM(llm_client=skill_llm_client, trace=self.trace, role="skill")
         )
 
-    def configure_access(self, mode: str, ask: bool) -> None:
+    def configure_access(self, mode: str, ask: bool, *, browser: bool = False) -> None:
         from agent.runtime import project_root
         from agent.tools import TOOL_REGISTRY
-        from agent.workspaces import access
+        from agent.workspaces import access, browser_access
 
         project_root(self.workspace)
-        tools = [TOOL_REGISTRY[key] for key in access(mode)]
+        names = access(mode)
+        if browser and mode != "none":
+            names += browser_access(screenshot=mode in {"write", "execute"})
+        tools = [TOOL_REGISTRY[key] for key in names]
         self._tool_runner = (
             ToolRunner(tools, self.workspace, self.max_calls, create_only=True) if tools else None
         )
@@ -95,7 +109,7 @@ class Agent(AgentProtocol):
     def permission_summary(self) -> str:
         tools = self._tool_runner.tools if self._tool_runner else {}
         mode = "read" if self._readonly else "ask" if self.ask else "workspace"
-        enabled = ", ".join(k for k, t in tools.items() if not self._readonly or t.risk == "read")
+        enabled = ", ".join(k for k, t in tools.items() if not self._readonly or _read_only_tool(t))
         return (
             f"{self.workspace} · {mode} · {enabled or 'нет инструментов'}\n"
             f"До конца сессии разрешены {', '.join(sorted(self.permissions.grants)) or 'нет'}. "
@@ -124,7 +138,11 @@ class Agent(AgentProtocol):
         evidence: list[Message] = []
         runner = self._tool_runner
         enabled = tuple(runner.tools) if runner else ()
-        denied = set(enabled) - {"read_file", "list_directory"} if self._readonly else set()
+        denied = (
+            {tool.name for tool in runner.tools.values() if not _read_only_tool(tool)}
+            if runner and self._readonly
+            else set()
+        )
 
         if self.catalog is not None:
             from copy import deepcopy
@@ -217,9 +235,12 @@ class Agent(AgentProtocol):
             execution_scope,
             re.IGNORECASE,
         ):
-            actions = [t for t in actions if t.risk == "read"]
+            actions = [t for t in actions if _read_only_tool(t)]
         if re.search(r"файлы не меняй|не изменяй (?:проект|файлы)", text, re.IGNORECASE):
-            actions = [t for t in actions if t.risk not in {"write", "repair"}]
+            actions = [
+                t for t in actions
+                if t.risk not in {"write", "repair"} and t.name != "browser_screenshot"
+            ]
         if re.search(r"не запускай|без запуска|не выполняй код", execution_scope, re.IGNORECASE):
             actions = [t for t in actions if t.risk not in {"execute", "repair"}]
         names = {t.name for t in actions}

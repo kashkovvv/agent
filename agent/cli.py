@@ -42,7 +42,14 @@ from agent.permissions import Decision, parse_answer
 from agent.progress import observer
 from agent.tools import TOOL_REGISTRY
 from agent.types import AgentProtocol, Event, ProviderCapacityError, Usage
-from agent.workspaces import access, default_root, save_root
+from agent.workspaces import (
+    BROWSER_CONFIRMATIONS,
+    BROWSER_TOOLS,
+    access,
+    browser_access,
+    default_root,
+    save_root,
+)
 from evals.cache import CachedLLM
 
 
@@ -196,10 +203,12 @@ class Console:
             else "Заменить реализацию после ошибки",
             "run_tests": "Подготовить .venv и запустить pytest без сети",
             "run_program": "Выполнить в изоляции",
+            "browser_read": "Открыть разрешённую страницу; её текст может получить модель",
+            "browser_screenshot": "Сделать снимок разрешённой страницы в папку проекта",
         }.get(action, action)
         options = (
             "[да/нет]"
-            if action == "fix_source"
+            if action == "fix_source" or action in BROWSER_CONFIRMATIONS
             else f"Для всех {action} в этом проекте до конца сессии введите сессия. [да/нет/сессия]"
         )
         request_id = uuid4().hex
@@ -218,7 +227,8 @@ class Console:
             else:
                 return "deny"
             result = parse_answer(answer) if isinstance(answer, str) else None
-            if result and not (result == "session" and action == "fix_source"):
+            one_off = action == "fix_source" or action in BROWSER_CONFIRMATIONS
+            if result and not (result == "session" and one_off):
                 return result
             question = (
                 f"{description} · {target!r}. Введите да (д, yes, y) или нет (н, no, n). " + options
@@ -377,6 +387,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cache-dir", type=Path, default=Path("evals/cache"), help="Папка кэша.")
     parser.add_argument("--workspace", type=Path, help="Рабочая папка инструментов.")
     parser.add_argument("--access", choices=["none", "read", "write", "execute"])
+    parser.add_argument(
+        "--browser", action="store_true", help="Включить внутренний браузер из списка оператора."
+    )
     parser.add_argument("--ask", action="store_true", help="Подтверждать каждую запись и запуск")
     parser.add_argument("--save-root", type=Path, help="Сохранить корень проектов и выйти")
     parser.add_argument("--new-project", help="Создать проект внутри стандартного каталога")
@@ -401,7 +414,8 @@ def main(argv: list[str] | None = None) -> int:
     if not args.config:
         args.config = (
             "auto"
-            if args.disable_skill
+            if args.browser
+            or args.disable_skill
             or args.access is not None
             or (sys.stdin.isatty() and not args.skill and not args.tool)
             else "bare"
@@ -428,6 +442,19 @@ def main(argv: list[str] | None = None) -> int:
                 raise ConfigError("--max-tool-calls должен быть положительным")
             config.max_tool_calls = args.max_tool_calls
         config.tools = list(dict.fromkeys([*config.tools, *args.tool, *access(args.access)]))
+        if set(config.tools).intersection(BROWSER_TOOLS):
+            raise ConfigError("Для инструментов браузера используй --browser.")
+        if args.browser:
+            from agent.browser import browser_configured
+
+            if config.name != "auto" or not browser_configured():
+                raise ConfigError("--browser требует auto и настроенный HARNESS_BROWSER_URLS.")
+            if args.access == "none" and not set(config.tools) & {"read_file", "list_directory"}:
+                raise ConfigError("--browser требует доступ на чтение к отдельному проекту.")
+            write_enabled = args.access in {"write", "execute"} or (
+                args.access == "none" and "write_file" in config.tools
+            )
+            config.tools += browser_access(screenshot=write_enabled)
         if args.access != "none" and config.name != "auto":
             raise ConfigError("--access требует auto")
         fresh = bool(args.new_project) or (

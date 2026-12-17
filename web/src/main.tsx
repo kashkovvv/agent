@@ -133,6 +133,7 @@ function Configure({
       create: true,
       files: false,
       execute_tests: false,
+      browser: false,
     });
   }
   return (
@@ -216,6 +217,7 @@ function Configure({
                       ...next,
                       mode: e.target.value as Settings["mode"],
                       files: false,
+                      browser: e.target.value !== "none" && next.browser,
                     })
                   }
                 >
@@ -265,6 +267,16 @@ function Configure({
                         }
                       />
                       Подтверждать каждую запись и запуск
+                    </label>
+                  )}
+                  {info.browser && (
+                    <label className="row">
+                      <input
+                        type="checkbox"
+                        checked={next.browser}
+                        onChange={(e) => set({ ...next, browser: e.target.checked })}
+                      />
+                      Внутренний браузер · только разрешённые страницы
                     </label>
                   )}
                   <p>
@@ -405,6 +417,7 @@ function App() {
               create: true,
               files: false,
               ask: true,
+              browser: Boolean(i.browser && previous.browser && previous.mode !== "none"),
             });
           } else if (!i.configured.aicrew && i.configured.openrouter)
             configure({
@@ -712,10 +725,14 @@ function App() {
                 : "Заменит реализацию после падения проверки"
               : last.approval.action === "write_file"
                 ? "Сохранит файл в проекте"
-                : "Запустит код проекта без сети. Может создать окружение с разрешёнными зависимостями."}
+                : last.approval.action === "browser_read"
+                  ? "Откроет разрешённую страницу. Её текст может получить модель."
+                  : last.approval.action === "browser_screenshot"
+                    ? "Сохранит снимок разрешённой страницы в папке проекта."
+                    : "Запустит код проекта без сети. Может создать окружение с разрешёнными зависимостями."}
           </p>
           <div className="row">
-            {last.approval.action !== "fix_source" && (
+            {!["fix_source", "browser_read", "browser_screenshot"].includes(last.approval.action) && (
               <button
                 className="subtle"
                 onClick={() =>

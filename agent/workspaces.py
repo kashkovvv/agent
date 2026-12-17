@@ -62,3 +62,12 @@ def access(mode: str) -> list[str]:
         "execute": {"read", "write", "execute", "repair"},
     }
     return [k for k, t in TOOL_REGISTRY.items() if t.risk in permissions[mode]]
+
+
+BROWSER_TOOLS = ("browser_targets", "browser_read", "browser_screenshot")
+BROWSER_CONFIRMATIONS = frozenset(BROWSER_TOOLS[1:])
+
+
+def browser_access(*, screenshot: bool) -> list[str]:
+    """The browser is independent of ordinary workspace permissions."""
+    return list(BROWSER_TOOLS if screenshot else BROWSER_TOOLS[:2])

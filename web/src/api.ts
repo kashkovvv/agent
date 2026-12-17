@@ -12,6 +12,7 @@ export type Settings = {
   ask: boolean;
   files: boolean;
   execute_tests: boolean;
+  browser: boolean;
   example: Skill;
 };
 export type Info = {
@@ -22,6 +23,7 @@ export type Info = {
   root?: string;
   catalog: Record<string, { label: string; description: string }>;
   runtime: boolean;
+  browser: boolean;
 };
 export type Trace = {
   kind: string;
@@ -81,6 +83,7 @@ export const defaults: Settings = {
   skills: ["clarification", "review", "testing"],
   files: false,
   execute_tests: false,
+  browser: false,
   example: "clarification",
 };
 export async function api<T>(

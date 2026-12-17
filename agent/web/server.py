@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from agent.agent import Agent
+from agent.browser import browser_configured
 from agent.catalog import CATALOG
 from agent.cli import _model_error, _safe_event
 from agent.config import build_agent, load_config
@@ -28,7 +29,7 @@ from agent.progress import observer
 from agent.runtime import project_root
 from agent.types import LLMClient
 from agent.web import demo
-from agent.workspaces import access, project
+from agent.workspaces import BROWSER_CONFIRMATIONS, BROWSER_TOOLS, access, browser_access, project
 
 DIST = Path(__file__).resolve().parents[2] / "web" / "dist"
 
@@ -45,6 +46,7 @@ class Settings(BaseModel):
     ask: bool = True
     files: bool = False
     execute_tests: bool = False
+    browser: bool = False
     example: Literal["clarification", "testing", "review"] = "clarification"
 
 
@@ -83,6 +85,8 @@ def build(settings: Settings, workspace: Path | None) -> Agent:
         config.tools = access(settings.mode)
         if settings.files:
             config.tools = access("read")
+        if settings.browser and settings.mode != "none":
+            config.tools += browser_access(screenshot=settings.mode in {"write", "execute"})
         agent = build_agent(config, main, skill_llm_client=analysis, workspace=workspace or ".")
         agent.ask = settings.ask
         return agent
@@ -225,7 +229,7 @@ class Session:
             return []
         events = []
         for number, e in enumerate(self.agent.trace, 1):
-            item = _safe_event(e, access("execute"))
+            item = _safe_event(e, [*access("execute"), *BROWSER_TOOLS])
             item.update(session_id=self.id, run_id=self.runs[-1].id, sequence=number)
             if (self.settings.execute_tests or self.settings.mode != "none") and e.kind == "tool":
                 if e.status == "ok" and "path" in e.data:
@@ -292,6 +296,7 @@ def create_app(workspace: Path | None = None, runtime_root: Path | None = None) 
             "root": str(runtime_root) if runtime_root else None,
             "examples": demo.PROMPTS,
             "runtime": bool(runtime_root),
+            "browser": bool(runtime_root and browser_configured()),
             "workspace": workspace.name if workspace else None,
             "configured": {
                 "aicrew": bool(env.get(AICREW_KEY)),
@@ -321,6 +326,14 @@ def create_app(workspace: Path | None = None, runtime_root: Path | None = None) 
             and not settings.project
         ):
             settings.mode = "execute"
+        if settings.browser and (
+            not settings.automatic
+            or settings.mode == "none"
+            or settings.provider == "demo"
+            or not runtime_root
+            or not browser_configured()
+        ):
+            raise HTTPException(400, "Внутренний браузер не настроен или нет проекта.")
         if settings.automatic and settings.execute_tests:
             raise HTTPException(400, "Несовместимые режимы")
         if settings.mode != "none" and (
@@ -372,7 +385,7 @@ def create_app(workspace: Path | None = None, runtime_root: Path | None = None) 
         if session.folder.resolve() != session.folder or not session.folder.is_dir():
             raise HTTPException(409, "Папка была изменена")
         if session.agent:
-            session.agent.configure_access(change.mode, change.ask)
+            session.agent.configure_access(change.mode, change.ask, browser=session.settings.browser)
         session.settings.mode, session.settings.ask = change.mode, change.ask
         return session.snapshot()
 
@@ -410,7 +423,10 @@ def create_app(workspace: Path | None = None, runtime_root: Path | None = None) 
         run = session.runs[-1] if session.busy else None
         if not run or not run.approval or decision.id != run.approval["id"] or run.signal.is_set():
             raise HTTPException(409, "Запрос уже закрыт.")
-        if decision.session and (not decision.allow or run.approval["action"] == "fix_source"):
+        if decision.session and (
+            not decision.allow
+            or run.approval["action"] in BROWSER_CONFIRMATIONS | {"fix_source"}
+        ):
             raise HTTPException(400, "Недопустимая область разрешения")
         run.allowed = "session" if decision.session else decision.allow
         run.signal.set()
