@@ -269,15 +269,17 @@ function Configure({
                       Подтверждать каждую запись и запуск
                     </label>
                   )}
-                  {info.browser && (
-                    <label className="row">
-                      <input
-                        type="checkbox"
-                        checked={next.browser}
-                        onChange={(e) => set({ ...next, browser: e.target.checked })}
-                      />
-                      Внутренний браузер · только разрешённые страницы
-                    </label>
+                  <label className="row">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(info.browser && next.browser)}
+                      disabled={!info.browser}
+                      onChange={(e) => set({ ...next, browser: e.target.checked })}
+                    />
+                    Внутренний браузер · только разрешённые страницы
+                  </label>
+                  {!info.browser && (
+                    <small>Нужны Chrome или Chromium, bubblewrap и список страниц на сервере.</small>
                   )}
                   <p>
                     Файлы сохраняются после удаления чата. Содержимое проекта
@@ -306,7 +308,7 @@ function Configure({
           !next.analysis.trim() ||
           (next.mode !== "none" && !next.create && !next.project.trim())
         }
-        onClick={() => apply(next)}
+        onClick={() => apply({ ...next, browser: Boolean(info.browser && next.browser) })}
       >
         {exists ? "Начать новую сессию" : "Применить"}
         <Check />
