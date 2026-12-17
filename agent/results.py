@@ -4,6 +4,24 @@ import re
 
 from agent.types import Event
 
+_BROWSER_ACTION_LABELS = {"browser_read": "Чтение страницы", "browser_screenshot": "Снимок страницы"}
+
+
+def _pending_browser_errors(tools: list[Event]) -> list[Event]:
+    """Only a successful repeat of the same approved operation can clear its error."""
+    latest: dict[tuple[str, str], Event] = {}
+    unknown: list[Event] = []
+    for event in tools:
+        if event.name not in _BROWSER_ACTION_LABELS:
+            continue
+        # This marker is set only after checking the operator's alias allowlist.
+        target = event.data.get("browser_target")
+        if isinstance(target, str) and target:
+            latest[event.name, target] = event
+        elif event.status != "ok":
+            unknown.append(event)
+    return [*unknown, *(event for event in latest.values() if event.status != "ok")]
+
 
 def outcome(events: list[Event], draft: str) -> tuple[str, str]:
     if any(e.kind == "skill" and e.data.get("questions") for e in events):
@@ -42,6 +60,12 @@ def outcome(events: list[Event], draft: str) -> tuple[str, str]:
         or bool(tools and tools[-1].status == "error")
         or any(tools[i].status == "error" for i in latest_checks.values())
     )
+    browser_errors = _pending_browser_errors(tools)
+    for event in browser_errors:
+        partial = True
+        alias = event.data.get("browser_target")
+        target = f" ({alias})" if alias else ""
+        lines.append(f"{_BROWSER_ACTION_LABELS[event.name]}{target}: не выполнено")
     if any(e.kind == "skill" and e.status == "error" for e in events):
         partial = True
         lines.append("Не все дополнительные проверки завершены")
@@ -60,7 +84,9 @@ def outcome(events: list[Event], draft: str) -> tuple[str, str]:
     ):
         draft = "Итог тестов не подтверждён для текущей версии."
         partial = True
-    if any(e.data.get("outcome") == "denied" for e in tools):
+    if any(
+        e.data.get("outcome") == "denied" and e.name not in _BROWSER_ACTION_LABELS for e in tools
+    ) or any(e.data.get("outcome") == "denied" for e in browser_errors):
         partial = True
         lines.append("Действие отклонено")
     return ("partial" if partial else "done"), (
