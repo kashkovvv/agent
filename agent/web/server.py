@@ -44,8 +44,18 @@ class Settings(BaseModel):
     create: bool = True
     ask: bool = True
     files: bool = False
+    write_files: bool = False
     execute_tests: bool = False
     example: Literal["clarification", "testing", "review"] = "clarification"
+
+    @property
+    def legacy_project(self) -> bool:
+        return (
+            self.execute_tests
+            and not self.automatic
+            and not self.files
+            and "write_files" not in self.model_fields_set
+        )
 
 
 class AccessUpdate(BaseModel):
@@ -77,21 +87,24 @@ def build(settings: Settings, workspace: Path | None) -> Agent:
         factory = AICrewLLM if settings.provider == "aicrew" else OpenAICompatLLM
         main = factory(settings.model, timeout=None)
         analysis = factory(settings.analysis, timeout=None)
-    if settings.automatic and settings.provider != "demo":
-        config = load_config("auto")
+    automatic = settings.automatic and settings.provider != "demo"
+    config = load_config("auto") if automatic else load_config("bare", extra_skills=settings.skills)
+    if automatic:
         config.available = settings.skills
         config.tools = access(settings.mode)
-        if settings.files:
-            config.tools = access("read")
-        agent = build_agent(config, main, skill_llm_client=analysis, workspace=workspace or ".")
+    if workspace and settings.provider != "demo":
+        if settings.files or settings.legacy_project:
+            config.tools.extend(["list_directory", "read_file"])
+        if settings.write_files or settings.legacy_project:
+            config.tools.append("write_file")
+        if settings.execute_tests:
+            config.tools.append("run_tests")
+            if (settings.files and settings.write_files) or settings.legacy_project:
+                config.tools.append("fix_source")
+    agent = build_agent(config, main, skill_llm_client=analysis, workspace=workspace or ".")
+    if automatic:
         agent.ask = settings.ask
-        return agent
-    config = load_config("bare", extra_skills=settings.skills)
-    if settings.execute_tests and workspace and settings.provider != "demo":
-        config.tools = ["list_directory", "read_file", "write_file", "run_tests", "fix_source"]
-    elif settings.files and workspace and settings.provider != "demo":
-        config.tools = ["list_directory", "read_file"]
-    return build_agent(config, main, skill_llm_client=analysis, workspace=workspace or ".")
+    return agent
 
 
 @dataclass
@@ -173,6 +186,7 @@ class Session:
             "settings": self.settings.model_dump(),
             "grants": sorted(self.agent.permissions.grants) if self.agent else [],
             "blocked": len(self.agent.permissions.blocked) if self.agent else 0,
+            "folder": str(self.folder) if self.folder else None,
             "runs": [r.snapshot() for r in self.runs],
         }
 
@@ -243,6 +257,8 @@ class Session:
 
 
 def create_app(workspace: Path | None = None, runtime_root: Path | None = None) -> FastAPI:
+    if workspace:
+        workspace = workspace.resolve()
     if runtime_root:
         project_root(runtime_root.resolve())
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -292,7 +308,7 @@ def create_app(workspace: Path | None = None, runtime_root: Path | None = None) 
             "root": str(runtime_root) if runtime_root else None,
             "examples": demo.PROMPTS,
             "runtime": bool(runtime_root),
-            "workspace": workspace.name if workspace else None,
+            "workspace": str(workspace.resolve()) if workspace else None,
             "configured": {
                 "aicrew": bool(env.get(AICREW_KEY)),
                 "openrouter": bool(env.get(OPENROUTER_KEY)),
@@ -308,50 +324,65 @@ def create_app(workspace: Path | None = None, runtime_root: Path | None = None) 
         if len(sessions) >= 40:
             raise HTTPException(409, "Удалите одну из 40 сессий, чтобы создать новую.")
         if settings.automatic and "skills" not in settings.model_fields_set:
-            settings.skills=list(CATALOG)
+            settings.skills = list(CATALOG)
         if set(settings.skills) - CATALOG.keys():
             raise HTTPException(422, "Неизвестный навык.")
         if (
             settings.automatic
             and runtime_root
             and settings.provider != "demo"
-            and not settings.files
+            and not (settings.files or settings.write_files or settings.execute_tests)
             and "mode" not in settings.model_fields_set
             and settings.create
             and not settings.project
         ):
             settings.mode = "execute"
-        if settings.automatic and settings.execute_tests:
-            raise HTTPException(400, "Несовместимые режимы")
+
         if settings.mode != "none" and (
             not settings.automatic
             or not runtime_root
             or settings.files
+            or settings.write_files
+            or settings.execute_tests
             or settings.provider == "demo"
         ):
             raise HTTPException(400, "Режим недоступен")
-        if settings.execute_tests and (
-            not runtime_root
-            or settings.files
-            or settings.provider == "demo"
-            or "testing" not in settings.skills
+        isolated = settings.legacy_project
+        if isolated and not runtime_root:
+            raise HTTPException(400, "Для отдельного проекта требуется runtime-root.")
+        access = settings.files or settings.write_files or settings.execute_tests
+        if access and (settings.provider == "demo" or not (workspace or isolated)):
+            raise HTTPException(400, "Нет доступа к рабочей папке.")
+        if settings.execute_tests and "testing" not in settings.skills:
+            raise HTTPException(400, "Для запуска pytest включите тестирование.")
+        if (settings.write_files or settings.execute_tests) and (
+            "review" in settings.skills and "testing" not in settings.skills
         ):
-            raise HTTPException(400, "Для запуска нужен отдельный проект и скилл тестирования.")
-        if settings.files and (not workspace or settings.provider == "demo"):
-            raise HTTPException(400, "Чтение файлов недоступно.")
+            raise HTTPException(400, "Самостоятельное ревью допускает только чтение.")
+        if workspace and not isolated and (settings.write_files or settings.execute_tests):
+            try:
+                project_root(workspace.resolve())
+            except ValueError:
+                raise HTTPException(
+                    400, "Выберите отдельный проект или папку внутри workspace/."
+                ) from None
+        # Older clients requested a full private project with a single switch.
+        if isolated:
+            settings.files = settings.write_files = True
         if settings.provider == "demo":
             settings.skills = [settings.example]
             settings.model = settings.analysis = "FakeLLM"
-        session = Session(settings)
+        session = Session(settings, folder=workspace if access else None)
         if settings.mode != "none" and runtime_root:
             settings.project = settings.project.strip() or session.id
             try:
                 session.folder = project(runtime_root, settings.project, create=settings.create)
             except (OSError, ValueError):
                 raise HTTPException(400, "Проверьте имя проекта и режим создания папки.") from None
-        if settings.execute_tests and runtime_root:
+        if isolated and runtime_root:
             try:
-                (runtime_root / session.id).mkdir(mode=0o700)
+                session.folder = runtime_root / session.id
+                session.folder.mkdir(mode=0o700)
             except OSError:
                 raise HTTPException(409, "Невозможно создать папку проекта.") from None
         sessions[session.id] = session
@@ -367,7 +398,15 @@ def create_app(workspace: Path | None = None, runtime_root: Path | None = None) 
     @app.post("/api/sessions/{sid}/permissions")
     async def permissions(sid: str, change: AccessUpdate):
         session = get(sid)
-        if session.busy or not session.folder or not session.settings.automatic:
+        if (
+            session.busy
+            or not session.folder
+            or not session.settings.automatic
+            or not session.settings.project
+            or session.settings.files
+            or session.settings.write_files
+            or session.settings.execute_tests
+        ):
             raise HTTPException(409, "Нужна свободная сессия проекта")
         if session.folder.resolve() != session.folder or not session.folder.is_dir():
             raise HTTPException(409, "Папка была изменена")
@@ -398,10 +437,7 @@ def create_app(workspace: Path | None = None, runtime_root: Path | None = None) 
             session.agent.trace.clear()
         run = Run(message.text)
         session.runs.append(run)
-        folder = (
-            runtime_root / sid if session.settings.execute_tests and runtime_root else workspace
-        )
-        Thread(target=session.execute, args=(run, session.folder or folder), daemon=True).start()
+        Thread(target=session.execute, args=(run, session.folder), daemon=True).start()
         return session.snapshot()
 
     @app.post("/api/sessions/{sid}/approve")

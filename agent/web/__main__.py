@@ -10,11 +10,16 @@ from agent.workspaces import default_root
 def main() -> None:
     parser = argparse.ArgumentParser(description="Локальный Harness Workspace")
     parser.add_argument("--port", default=8765, type=int)
-    parser.add_argument("--workspace", type=Path, help="Разрешить чтение файлов из этой папки")
+    parser.add_argument("--workspace", type=Path, help="Общая папка проекта (по умолчанию ./workspace)")
     parser.add_argument(
         "--runtime-root", type=Path, help="Папка отдельных проектов для pytest (Linux, bwrap)"
     )
     args = parser.parse_args()
+    if not args.workspace and not args.runtime_root:
+        args.workspace = Path("workspace")
+        if args.workspace.is_symlink():
+            parser.error("Укажите путь к проекту явно через --workspace")
+        args.workspace.mkdir(mode=0o700, exist_ok=True)
     if args.runtime_root and not args.runtime_root.is_dir():
         parser.error("Родительская папка проектов не найдена")
     if args.workspace and not args.workspace.is_dir():

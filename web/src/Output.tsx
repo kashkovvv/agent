@@ -439,8 +439,8 @@ export function Inspector({
             </div>
           )}
           <hr />
-          {session?.settings.execute_tests && (
-            <p className="data">Папка проекта · {session.id}</p>
+          {session?.folder && (
+            <p className="data">Папка проекта · {session.folder}</p>
           )}
           <h3>Ход выполнения</h3>
           <div className="timeline">

@@ -11,6 +11,7 @@ export type Settings = {
   create: boolean;
   ask: boolean;
   files: boolean;
+  write_files: boolean;
   execute_tests: boolean;
   example: Skill;
 };
@@ -65,6 +66,7 @@ export type Run = {
 export type Session = {
   grants?: string[];
   blocked?: number;
+  folder?: string | null;
   id: string;
   settings: Settings;
   runs: Run[];
@@ -80,6 +82,7 @@ export const defaults: Settings = {
   ask: true,
   skills: ["clarification", "review", "testing"],
   files: false,
+  write_files: false,
   execute_tests: false,
   example: "clarification",
 };

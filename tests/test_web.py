@@ -158,3 +158,75 @@ def test_http_guards():
             assert (await c.get("/api/sessions/missing/stream")).status_code == 404
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("mask", range(8))
+def test_shared_permissions(mask, tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "AICrewLLM", lambda *a, **kw: FakeLLM([]))
+    settings = server.Settings(
+        skills=["testing"],
+        files=bool(mask & 1),
+        write_files=bool(mask & 2),
+        execute_tests=bool(mask & 4),
+    )
+    runner = server.build(settings, tmp_path)._tool_runner
+    expected = set()
+    if mask & 1:
+        expected.update(["list_directory", "read_file"])
+    if mask & 2:
+        expected.add("write_file")
+    if mask & 4:
+        expected.add("run_tests")
+    if mask == 7:
+        expected.add("fix_source")
+    assert (set(runner.tools) if runner else set()) == expected
+    if runner:
+        assert runner.workspace == tmp_path
+
+
+def test_shared_web_project(tmp_path, monkeypatch):
+    fake = FakeLLM(
+        [
+            LLMResponse(
+                "",
+                tool_calls=[
+                    {
+                        "type": "function",
+                        "id": "create",
+                        "function": {
+                            "name": "write_file",
+                            "arguments": json.dumps({"path": "example.py", "content": "x = 1"}),
+                        },
+                    }
+                ],
+            ),
+            "done",
+            "Тесты не запрашивались.",  # Ответ на напоминание после записи.
+        ]
+    )
+    monkeypatch.setattr(server, "AICrewLLM", lambda *a, **kw: fake)
+
+    async def run():
+        async with client(tmp_path) as c:
+            url = "/api/sessions"
+            for body in [
+                {"skills": ["review"], "write_files": True},
+                {"provider": "demo", "write_files": True},
+                {"execute_tests": True},
+            ]:
+                assert (await c.post(url, json=body)).status_code == 400
+            body = {
+                "skills": ["testing"],
+                "files": True,
+                "write_files": True,
+                "execute_tests": True,
+            }
+            first = (await c.post(url, json=body)).json()
+            second = (await c.post(url, json=body)).json()
+            assert first["folder"] == second["folder"] == str(tmp_path)
+            session = url + "/" + first["id"]
+            await c.post(session + "/send", json={"text": "Создай example.py"})
+            assert (await finish(c, session))["status"] == "done"
+            assert (tmp_path / "example.py").read_text() == "x = 1"
+
+    asyncio.run(run())

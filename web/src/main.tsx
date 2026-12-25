@@ -111,11 +111,15 @@ function Configure({
   onModels: (provider: keyof Info["models"], models: string[]) => void;
 }) {
   const [next, set] = useState(config);
+  const [shared, setShared] = useState(
+    config.files || config.write_files || config.execute_tests,
+  );
 
   const [notice, setNotice] = useState("");
   const provider = next.provider;
   const demo = provider === "demo";
   function pick(p: Provider) {
+    setShared(false);
     setNotice("");
     const model = info.models[p as "aicrew" | "openrouter"]?.[0] || "FakeLLM";
     set({
@@ -132,6 +136,7 @@ function Configure({
       project: "",
       create: true,
       files: false,
+      write_files: false,
       execute_tests: false,
     });
   }
@@ -210,15 +215,27 @@ function Configure({
               <label>
                 Доступ к проекту
                 <select
-                  value={next.mode}
-                  onChange={(e) =>
+                  value={shared ? "shared" : next.mode}
+                  onChange={(e) => {
+                    const shared = e.target.value === "shared";
+                    setShared(shared);
                     set({
                       ...next,
-                      mode: e.target.value as Settings["mode"],
+                      project: "",
+                      create: true,
+                      ask: true,
+                      write_files: false,
+                      execute_tests: false,
+                      mode: shared
+                        ? "none"
+                        : (e.target.value as Settings["mode"]),
                       files: false,
-                    })
-                  }
+                    });
+                  }}
                 >
+                  {info.workspace && (
+                    <option value="shared">Общая папка workspace</option>
+                  )}
                   <option value="none">Без доступа</option>
                   <option value="read">Чтение</option>
                   <option value="write">Чтение и создание файлов</option>
@@ -275,15 +292,81 @@ function Configure({
               )}
             </>
           )}
-          {info.workspace && next.mode === "none" && (
-            <label className="row">
-              <input
-                type="checkbox"
-                checked={next.files}
-                onChange={(e) => set({ ...next, files: e.target.checked })}
-              />
-              Читать {info.workspace}
-            </label>
+          {info.workspace && (shared || !info.runtime) && (
+            <>
+              <strong>Рабочая папка</strong>
+              <p style={{ overflowWrap: "anywhere" }}>{info.workspace}</p>
+              <label className="row">
+                <input
+                  type="checkbox"
+                  checked={next.files}
+                  disabled={!info.workspace && !next.execute_tests}
+                  onChange={(e) => set({ ...next, files: e.target.checked })}
+                />
+                Читать файлы и список каталогов
+              </label>
+              <label className="row">
+                <input
+                  type="checkbox"
+                  checked={next.write_files}
+                  disabled={
+                    (!info.workspace && !next.execute_tests) ||
+                    (next.skills.includes("review") &&
+                      !next.skills.includes("testing"))
+                  }
+                  onChange={(e) =>
+                    set({ ...next, write_files: e.target.checked })
+                  }
+                />
+                Создавать и изменять файлы
+              </label>
+              <label className="row">
+                <input
+                  type="checkbox"
+                  checked={next.execute_tests}
+                  onChange={(e) =>
+                    set({
+                      ...next,
+                      execute_tests: e.target.checked,
+                      ...(!info.workspace && !e.target.checked
+                        ? { files: false, write_files: false }
+                        : {}),
+                      skills:
+                        e.target.checked && !next.skills.includes("testing")
+                          ? [...next.skills, "testing"]
+                          : next.skills,
+                    })
+                  }
+                />
+                Запускать pytest · включает скилл тестирования
+              </label>
+              {next.skills.includes("review") &&
+                !next.skills.includes("testing") && (
+                  <p>Самостоятельное ревью допускает только чтение.</p>
+                )}
+              {(next.write_files || next.execute_tests) && (
+                <label className="row">
+                  <input
+                    type="checkbox"
+                    checked={next.ask}
+                    onChange={(e) => set({ ...next, ask: e.target.checked })}
+                  />
+                  Подтверждать каждую запись и запуск
+                </label>
+              )}
+              {next.execute_tests && (
+                <p>
+                  Тесты читают проект и могут передать вывод модели. Для запуска
+                  используется .venv в папке проекта и Linux с bwrap.
+                </p>
+              )}
+              {(next.files || next.write_files) && (
+                <p>
+                  Выберите проект без секретов. Изменения сохраняются после
+                  удаления чата.
+                </p>
+              )}
+            </>
           )}
         </>
       )}
@@ -404,6 +487,8 @@ function App() {
               project: "",
               create: true,
               files: false,
+              write_files: false,
+              execute_tests: false,
               ask: true,
             });
           } else if (!i.configured.aicrew && i.configured.openrouter)
@@ -519,12 +604,20 @@ function App() {
   }, [config, info]);
   function changeSkill(n: Skill) {
     if (current) return;
+    const skills = config.skills.includes(n)
+      ? config.skills.filter((s) => s !== n)
+      : [...config.skills, n];
+    const execute_tests = config.execute_tests && skills.includes("testing");
+    const available = !!info?.workspace || execute_tests;
     configure({
       ...config,
-      execute_tests: config.execute_tests && n !== "testing",
-      skills: config.skills.includes(n)
-        ? config.skills.filter((s) => s !== n)
-        : [...config.skills, n],
+      skills,
+      execute_tests,
+      files: available && config.files,
+      write_files:
+        available &&
+        config.write_files &&
+        (!skills.includes("review") || skills.includes("testing")),
     });
   }
   function sample(n: Skill) {
