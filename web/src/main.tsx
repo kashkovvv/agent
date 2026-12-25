@@ -326,6 +326,9 @@ function App() {
   const [pending, lock] = useState(false);
   const [stopping, stop] = useState(false);
   const [away, scrollAway] = useState(false);
+  const [notes, setNotes] = useState(false);
+  const [source, setSource] = useState("");
+  const [reference, setReference] = useState("");
   const input = useRef<HTMLTextAreaElement>(null);
   const upload = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
@@ -339,6 +342,12 @@ function App() {
   const running = last?.status === "running";
   const demo = settings.provider === "demo";
   const busy = running || pending;
+  const canWrite = !demo && ["write", "execute"].includes(settings.mode);
+  useEffect(() => {
+    setNotes(false);
+    setSource("");
+    setReference("");
+  }, [id, canWrite]);
   const defaultPrompt = demo && info ? info.examples[settings.example] : "";
   const reset = (s: Settings = config) => {
     sessionStorage.removeItem("harness-session");
@@ -538,16 +547,20 @@ function App() {
       );
     input.current?.focus();
   }
-  async function send(text: string) {
+  async function send(text: string, asNotes = false) {
     if (!text.trim() || busy) return;
-    const message = attached
-      ? text +
-        "\n\nФайл " +
-        attached.name +
-        "\n\n```\n" +
-        attached.text +
-        "\n```"
-      : text;
+    const message = asNotes
+      ? "Конспект · " +
+        source.trim() +
+        (reference.trim() ? " · Опора " + reference.trim() : "")
+      : attached
+        ? text +
+          "\n\nФайл " +
+          attached.name +
+          "\n\n```\n" +
+          attached.text +
+          "\n```"
+        : text;
     if (message.length > 50000) {
       warn("Сократите запрос вместе с файлом до 50 000 символов.");
       return;
@@ -563,12 +576,18 @@ function App() {
       }
       const result = await api<Session>("sessions/" + session.id + "/send", {
         text: message,
+        notes: asNotes
+          ? { source: source.trim(), reference: reference.trim() || undefined }
+          : undefined,
       });
       setSessions((prev) => [
         result,
         ...prev.filter((s) => s.id !== result.id),
       ]);
       select(result.id);
+      setNotes(false);
+      setSource("");
+      setReference("");
       setDraft("");
       attach(undefined);
       scrollAway(false);
@@ -706,13 +725,17 @@ function App() {
             {last.approval.action} · {last.approval.target}
           </p>
           <p>
-            {last.approval.action === "fix_source"
-              ? last.approval.target.toLowerCase().includes("test")
-                ? "Добавит строку начальных данных в новый упавший тест. Проверки сохранятся."
-                : "Заменит реализацию после падения проверки"
-              : last.approval.action === "write_file"
-                ? "Сохранит файл в проекте"
-                : "Запустит код проекта без сети. Может создать окружение с разрешёнными зависимостями."}
+            {last.approval.action.startsWith("notes_")
+              ? "Получить выбранный материал и передать текст и кадры модели. Разрешение действует только для этого конспекта."
+              : last.approval.action === "save_notes"
+                ? "Создать Markdown, TeX и PDF в новой папке проекта."
+                : last.approval.action === "fix_source"
+                  ? last.approval.target.toLowerCase().includes("test")
+                    ? "Добавит строку начальных данных в новый упавший тест. Проверки сохранятся."
+                    : "Заменит реализацию после падения проверки"
+                  : last.approval.action === "write_file"
+                    ? "Сохранит файл в проекте"
+                    : "Запустит код проекта без сети. Может создать окружение с разрешёнными зависимостями."}
           </p>
           <div className="row">
             {last.approval.action !== "fix_source" && (
@@ -779,32 +802,74 @@ function App() {
               </button>
             </div>
           )}
-          <textarea
-            ref={input}
-            value={prompt}
-            aria-label="Задача"
-            readOnly={pending || (demo && !current)}
-            rows={1}
-            placeholder={
-              current
-                ? last?.status === "waiting"
-                  ? "Или ответьте одним сообщением…"
-                  : "Продолжите диалог…"
-                : "Опишите задачу или вставьте код…"
-            }
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (
-                e.key === "Enter" &&
-                !e.shiftKey &&
-                !e.nativeEvent.isComposing
-              ) {
-                e.preventDefault();
-                send(prompt);
+          {notes ? (
+            <div className="notesInputs">
+              <label>
+                Источник
+                <input
+                  autoFocus
+                  value={source}
+                  maxLength={4096}
+                  placeholder="Ссылка или файл в проекте"
+                  onChange={(e) => setSource(e.target.value)}
+                />
+              </label>
+              <label>
+                Опора (необязательно)
+                <input
+                  value={reference}
+                  maxLength={4096}
+                  placeholder="Ссылка, .md, .txt или .tex"
+                  onChange={(e) => setReference(e.target.value)}
+                />
+              </label>
+              <small>
+                Текст и кадры получит {settings.provider} / {settings.model}.
+                Результат — TeX и PDF.
+              </small>
+            </div>
+          ) : (
+            <textarea
+              ref={input}
+              value={prompt}
+              aria-label="Задача"
+              readOnly={pending || (demo && !current)}
+              rows={1}
+              placeholder={
+                current
+                  ? last?.status === "waiting"
+                    ? "Или ответьте одним сообщением…"
+                    : "Продолжите диалог…"
+                  : "Опишите задачу или вставьте код…"
               }
-            }}
-          />
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (
+                  e.key === "Enter" &&
+                  !e.shiftKey &&
+                  !e.nativeEvent.isComposing
+                ) {
+                  e.preventDefault();
+                  send(prompt);
+                }
+              }}
+            />
+          )}
           <div className="row tools">
+            {!demo && (
+              <button
+                className="notesToggle"
+                aria-pressed={notes}
+                disabled={busy || !!attached}
+                onClick={() =>
+                  canWrite
+                    ? setNotes(!notes)
+                    : warn("Выберите проект с правом записи в настройках.")
+                }
+              >
+                {notes ? "К диалогу" : "Конспект"}
+              </button>
+            )}
             {!demo && (
               <>
                 <input
@@ -820,6 +885,7 @@ function App() {
                   className="icon"
                   title="Прикрепить текстовый файл"
                   aria-label="Прикрепить текстовый файл"
+                  disabled={notes}
                   onClick={() => upload.current?.click()}
                 >
                   <Paperclip />
@@ -856,10 +922,13 @@ function App() {
               disabled={
                 pending ||
                 stopping ||
-                (!busy && (!prompt.trim() || !online || !info))
+                (!busy &&
+                  (!(notes ? source : prompt).trim() || !online || !info))
               }
               aria-label={running ? "Остановить" : "Отправить"}
-              onClick={() => (running ? cancel() : send(prompt))}
+              onClick={() =>
+                running ? cancel() : send(notes ? source : prompt, notes)
+              }
             >
               {pending || stopping ? (
                 <LoaderCircle className="spin" />
@@ -1106,6 +1175,7 @@ function App() {
                   <Turn
                     key={current.id + i}
                     run={r}
+                    sessionId={current.id}
                     latest={i === current.runs.length - 1}
                     locked={busy}
                     send={send}

@@ -4,6 +4,7 @@ import asyncio
 import json
 from copy import deepcopy
 from dataclasses import dataclass, field
+from hashlib import sha256
 from pathlib import Path
 from threading import Event as Signal
 from threading import Thread
@@ -26,9 +27,11 @@ from agent.menu import MODELS
 from agent.programs import available
 from agent.progress import observer
 from agent.runtime import project_root
+from agent.tools import _workspace_path
 from agent.types import LLMClient
 from agent.web import demo
 from agent.workspaces import access, project
+from skills.notes import NotesJob
 
 DIST = Path(__file__).resolve().parents[2] / "web" / "dist"
 
@@ -53,7 +56,13 @@ class AccessUpdate(BaseModel):
     ask: bool
 
 
+class NotesInput(BaseModel):
+    source: str = Field(min_length=1, max_length=4096)
+    reference: str | None = Field(default=None, min_length=1, max_length=4096)
+
+
 class Message(BaseModel):
+    notes: NotesInput | None = None
     text: str = Field(min_length=1, max_length=50000)
 
 
@@ -112,6 +121,8 @@ class Run:
     approval: dict | None = None
     signal: Signal = field(default_factory=Signal)
     allowed: bool | str = False
+    notes: NotesInput | None = None
+    artifacts: dict[str, tuple[str, str]] = field(default_factory=dict)
 
     def approve(self, action: str, target: str) -> bool | str:
         self.signal.clear()
@@ -144,6 +155,7 @@ class Run:
         return {
             "id": self.id,
             "approval": self.approval,
+            "artifacts": list(self.artifacts),
             "text": self.text,
             "status": self.status,
             "reply": self.partial if running else self.reply,
@@ -160,6 +172,7 @@ class Session:
     settings: Settings
     id: str = field(default_factory=lambda: uuid4().hex)
     agent: Agent | None = None
+    notes_agent: Agent | None = None
     folder: Path | None = None
     runs: list[Run] = field(default_factory=list)
 
@@ -180,6 +193,22 @@ class Session:
         token = observer.set(run)
         state = "error"
         try:
+            if run.notes:
+                assert workspace and self.folder == workspace
+                factory = AICrewLLM if self.settings.provider == "aicrew" else OpenAICompatLLM
+                client = factory(self.settings.model, timeout=None)
+                job = NotesJob(workspace, client, run.notes.source, run.notes.reference)
+                self.notes_agent = job.agent
+                run.reply = job.run()
+                if run.cancelled:
+                    raise Cancelled
+                for ext in ("tex", "pdf", "markdown"):
+                    path = job.result.get(ext)
+                    if path:
+                        content = _workspace_path(workspace, path).read_bytes()
+                        run.artifacts[ext] = (path, sha256(content).hexdigest())
+                state = job.agent.outcome
+                return
             if self.agent is None:
                 self.agent = build(self.settings, workspace)
             agent = self.agent
@@ -216,15 +245,17 @@ class Session:
         finally:
             observer.reset(token)
             run.events = self.events()
+            self.notes_agent = None
             run.partial = ""
             run.ms = round((monotonic() - run.started) * 1000)
             run.status = state
 
     def events(self) -> list[dict]:
-        if not self.agent:
+        agent = self.notes_agent or self.agent
+        if not agent:
             return []
         events = []
-        for number, e in enumerate(self.agent.trace, 1):
+        for number, e in enumerate(agent.trace, 1):
             item = _safe_event(e, access("execute"))
             item.update(session_id=self.id, run_id=self.runs[-1].id, sequence=number)
             if (self.settings.execute_tests or self.settings.mode != "none") and e.kind == "tool":
@@ -396,13 +427,40 @@ def create_app(workspace: Path | None = None, runtime_root: Path | None = None) 
             raise HTTPException(409, "Этот проект уже занят.")
         if session.agent:
             session.agent.trace.clear()
-        run = Run(message.text)
+        if message.notes:
+            if not session.folder or session.settings.mode not in {"write", "execute"}:
+                raise HTTPException(400, "Для конспекта выберите проект с разрешением записи.")
+            if not message.notes.source.strip():
+                raise HTTPException(400, "Укажите источник конспекта.")
+        run = Run(message.text, notes=message.notes)
         session.runs.append(run)
         folder = (
             runtime_root / sid if session.settings.execute_tests and runtime_root else workspace
         )
         Thread(target=session.execute, args=(run, session.folder or folder), daemon=True).start()
         return session.snapshot()
+
+    @app.get("/api/sessions/{sid}/notes/{rid}/{kind}")
+    async def download(sid: str, rid: str, kind: str):
+        session = get(sid)
+        folder = session.folder
+        run = next((r for r in session.runs if r.id == rid), None)
+        if not folder or not run or run.status not in {"done", "partial"} or kind not in run.artifacts:
+            raise HTTPException(404)
+        name, digest = run.artifacts[kind]
+        try:
+            if folder.resolve() != folder:
+                raise ValueError
+            path = _workspace_path(folder, name)
+            if not path.is_file() or path.stat().st_size > 32_000_000:
+                raise ValueError
+            content = path.read_bytes()
+            if sha256(content).hexdigest() != digest:
+                raise ValueError
+        except (ValueError, OSError):
+            raise HTTPException(410, "Файл изменён или недоступен.") from None
+        return Response(content, media_type="application/octet-stream",
+                        headers={"Content-Disposition": f'attachment; filename="{path.name}"'})
 
     @app.post("/api/sessions/{sid}/approve")
     async def approve(sid: str, decision: Decision):

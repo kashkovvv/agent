@@ -164,6 +164,9 @@ function phase(run: Run) {
   if (run.approval) return "Ждёт подтверждения";
   if (!a) return "Обработка запроса";
   if (a.phase === "capacity") return "Ожидает свободного места у модели";
+  if (a.name === "notes_main") return "Чтение основного источника";
+  if (a.name === "notes_reference") return "Чтение опорного материала";
+  if (a.name === "save_notes") return "Сборка TeX и PDF";
   if (a.name === "run_tests")
     return a.phase === "install"
       ? "Установка зависимостей"
@@ -175,11 +178,13 @@ function phase(run: Run) {
   return a.phase === "analysis" ? "Анализ требований" : "Подготовка ответа";
 }
 export function Turn({
+  sessionId,
   run,
   latest,
   send,
   locked,
 }: {
+  sessionId: string;
   run: Run;
   latest: boolean;
   send: (text: string) => void;
@@ -248,6 +253,20 @@ export function Turn({
             )}
           </>
         )
+      )}
+      {!!run.artifacts?.length && (
+        <div className="noteDownloads">
+          {run.artifacts.map((kind) => (
+            <a
+              key={kind}
+              download
+              href={`/api/sessions/${sessionId}/notes/${run.id}/${kind}`}
+            >
+              Скачать{" "}
+              {kind === "tex" ? "TeX" : kind === "pdf" ? "PDF" : "Markdown"}
+            </a>
+          ))}
+        </div>
       )}
       {(run.status === "error" || run.status === "cancelled") && (
         <div className={"notice " + run.status}>

@@ -190,6 +190,9 @@ class Console:
 
     def approve(self, action: str, target: str) -> Decision:
         description = {
+            "notes_main": "Прочитать основной источник и передать материал модели",
+            "notes_reference": "Прочитать опору и передать материал модели",
+            "save_notes": "Сохранить Markdown, TeX и собрать PDF",
             "write_file": "Создать файл проекта",
             "fix_source": "Добавить начальные данные в новый тест"
             if "test" in target.lower()
@@ -337,6 +340,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Ручной диалог с агентом через OpenRouter или AICrew."
     )
+    parser.add_argument("--notes", metavar="ИСТОЧНИК",
+                        help="Конспект страницы, аудио или видео в TeX и PDF. URL или путь в --workspace.")
+    parser.add_argument("--reference", metavar="ОПОРА", help="Дополнительный источник для --notes")
     parser.add_argument("--json-stdio", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument(
         "--tool",
@@ -394,6 +400,37 @@ def main(argv: list[str] | None = None) -> int:
             print(_model_error(exc, args.provider), file=sys.stderr)
             return 1
         return 0
+    if args.reference is not None and args.notes is None:
+        parser.error("--reference требует --notes")
+    if args.notes is not None:
+        from skills.notes import NotesJob
+
+        if not args.notes.strip() or not (args.model or "").strip():
+            parser.error("Укажите источник и --model. Список моделей доступен через --list-models.")
+        if (args.access in {"none", "read"} or args.json_stdio or args.check_config
+                or args.tool or args.skill or args.new_project or args.save_root):
+            parser.error("Для --notes нужны запись и интерактивные подтверждения без других режимов.")
+        token = observer.set(Console(False))
+        try:
+            folder = (args.workspace or Path.cwd()).expanduser().resolve(strict=True)
+            factory = AICrewLLM if args.provider == "aicrew" else OpenAICompatLLM
+            client = factory(model_name=args.model, timeout=args.timeout)
+            job = NotesJob(folder, client, args.notes, args.reference)
+            print(f"Конспект · {folder} · текст и кадры передаются {args.provider}/{args.model}")
+            print(job.run())
+            return 0 if job.result.get("pdf") else 1
+        except (KeyboardInterrupt, EOFError):
+            return 130
+        except (OSError, RuntimeError, ValueError, TypeError, ImportError, OpenAIError) as exc:
+            if isinstance(exc, ValueError) and "API_KEY" in str(exc):
+                print(str(exc), file=sys.stderr)
+            elif isinstance(exc, (FileNotFoundError, NotADirectoryError)):
+                print("Проверьте папку --workspace.", file=sys.stderr)
+            else:
+                print(_model_error(exc, args.provider), file=sys.stderr)
+            return 1
+        finally:
+            observer.reset(token)
     if args.save_root:
         save_root(args.save_root)
         print(default_root())

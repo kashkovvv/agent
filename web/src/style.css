@@ -1509,3 +1509,30 @@ th {
 .accessPanel[open] > * {
   margin-top: 6px;
 }
+
+.notesInputs, .notesInputs label {
+  display: grid;
+  gap: 6px;
+  color: #d5cee4;
+  font-size: 13px;
+}
+.notesInputs { gap: 12px; margin-bottom: 16px; }
+.notesInputs input {
+  min-width: 0;
+  background: #12101b;
+  border: 1px solid #514364;
+  padding: 9px 12px;
+  border-radius: 9px;
+  font-size: 15px;
+}
+.notesInputs small { color: #beb2cf; font-size: 12px; }
+.noteDownloads { display:flex; flex-wrap:wrap; gap:10px; margin: 10px 0; }
+.notesToggle, .noteDownloads a {
+  background: #342649;
+  color: #dfc9ff;
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-size: 13px;
+  text-decoration: none;
+}
+.notesToggle:hover, .noteDownloads a:hover { background: #493366; }

@@ -45,6 +45,7 @@ class Tool:
     risk: str = "read"
     result_type: type[str] | type[dict] | None = None
     result_fields: dict[str, type] | None = None
+    approval_target: str = ""
 
     def validate_result(self, value: object) -> None:
         if not isinstance(value, self.result_type or (str, dict)):
@@ -495,6 +496,13 @@ class ToolRunner:
                     function = call.get("function")
                     function = function if isinstance(function, dict) else {}
                     action = function.get("name")
+                    if action == "save_notes" and len(calls) > 1 and action in self.tools:
+                        remaining -= 1
+                        messages.append({
+                            "role": "tool", "tool_call_id": call["id"],
+                            "content": "Сначала изучи результаты чтения, затем отдельно вызови save_notes.",
+                        })
+                        continue
                     deferred = False
                     if requested.get("skill_testing") == "source":
                         deferred = action == "run_tests"
@@ -803,7 +811,7 @@ class ToolRunner:
                     result["next"] += (
                         " Сбой повторился. До следующей правки вызови skill_review, передай ему причину и изучи замечания."
                     )
-            data.update({k: v for k, v in result.items() if k != "entries"})
+            data.update({k: v for k, v in result.items() if k not in {"entries", "untrusted"}})
             if name in {"write_file", "fix_source"} or (
                 name == "run_python" and "run_tests" not in self.tools
             ):
@@ -850,12 +858,12 @@ class ToolRunner:
 
     def _permission(self, name: str, tool: Tool, arguments: dict, data: dict) -> None:
         assert self.context
-        target = (
+        target = tool.approval_target or (
             str(Path(arguments["path"]))
             if "path" in arguments
             else ("pytest · .venv" if name == "run_tests" else name)
         )
-        if tool.risk == "repair" or self.context.ask:
+        if tool.risk in {"repair", "source", "render"} or self.context.ask:
             before = perf_counter()
             try:
                 allowed = self.context.permissions.permit(name, tool.risk, target)
@@ -867,3 +875,21 @@ class ToolRunner:
                 data.update(outcome="denied", approval="denied")
                 raise PermissionError("Action declined. Do not retry or bypass.")
             data["approval"] = "granted"
+
+
+def notes_tools(job) -> dict[str, Tool]:
+    """Per-job registry. Never expose selected files in other agent modes."""
+    tools = {
+        "save_notes": Tool(
+            "save_notes", "Сохранить конспект Markdown и собрать TeX и PDF.",
+            _string_parameters("markdown"), job.save, risk="render", result_type=dict,
+        )
+    }
+    for role, source in job.sources.items():
+        name = "notes_" + role
+        tools[name] = Tool(
+            name, "Получить следующую порцию выбранного источника.",
+            _string_parameters(), source.next_chunk, risk="source", result_type=dict,
+            approval_target=source.location,
+        )
+    return tools

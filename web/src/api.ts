@@ -52,6 +52,8 @@ export type Trace = {
   usage?: { input_tokens: number; output_tokens: number };
 };
 export type Run = {
+  id?: string;
+  artifacts?: string[];
   text: string;
   approval?: { action: string; id: string; target: string };
   status: "partial" | "running" | "waiting" | "done" | "error" | "cancelled";
